@@ -53,6 +53,8 @@ const busy = ref(false);
 const choosing = ref(false);
 const importing = ref(false);
 const savingMode = ref(false);
+const switching = ref(false);
+const removing = ref(false);
 const error = ref('');
 const loadError = ref('');
 const pending = ref<PendingMessage | null>(null);
@@ -66,9 +68,10 @@ const dropHint = ref(false);
 const composerRef = ref<InstanceType<typeof ComposerBox> | null>(null);
 
 const locked = computed(
-  () => busy.value || choosing.value || importing.value,
+  () => busy.value || choosing.value || importing.value
+    || savingMode.value || switching.value || removing.value,
 );
-const modeLocked = computed(() => locked.value || savingMode.value);
+const modeLocked = locked;
 
 const selected = computed<Character | null>(() => {
   const current = snapshot.value;
@@ -121,7 +124,9 @@ function report(value: unknown) {
 /** 后端事件只带空载荷；前端串行取快照，避免快速连续事件用旧结果覆盖新结果。 */
 function refresh(): Promise<void> {
   const run = async () => {
+    if (disposed) return;
     const next = await api.bootstrap();
+    if (disposed) return;
     snapshot.value = next;
     loadError.value = '';
   };
@@ -132,7 +137,9 @@ function refresh(): Promise<void> {
 
 function reloadAttachments(): Promise<void> {
   const run = async () => {
-    attachments.value = await api.pendingAttachments();
+    if (disposed) return;
+    const next = await api.pendingAttachments();
+    if (!disposed) attachments.value = next;
   };
   const job = attachmentsQueue.then(run, run);
   attachmentsQueue = job.catch(() => {});
@@ -201,7 +208,7 @@ function openPreferences(section: PreferenceSection = '') {
     pendingPreferenceSection.value = section;
     return;
   }
-  if (busy.value) return;
+  if (locked.value) return;
   settingsOpen.value = false;
   preferencesSection.value = section;
   preferencesOpen.value = true;
@@ -210,12 +217,15 @@ function openPreferences(section: PreferenceSection = '') {
 async function changeCharacter(value: string | number | null) {
   if (typeof value !== 'string' || !snapshot.value || locked.value) return;
   if (value === snapshot.value.selectedId) return;
+  switching.value = true;
   error.value = '';
   try {
     await api.selectCharacter(value);
     await refresh();
   } catch (failure) {
     report(failure);
+  } finally {
+    switching.value = false;
   }
 }
 
@@ -250,11 +260,14 @@ async function pickAttachments() {
 async function removeAttachment(attachment: AttachmentInfo) {
   if (locked.value) return;
   error.value = '';
+  removing.value = true;
   try {
     await api.removeAttachment(attachment.id);
     await reloadAttachments();
   } catch (failure) {
     report(failure);
+  } finally {
+    removing.value = false;
   }
 }
 

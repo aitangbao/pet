@@ -137,7 +137,7 @@ async function updatePet() {
     activeManifest = character.manifest;
     walk = { x: 0, velocity: 0 };
     walkTarget = 0;
-    nextWalk = 0;
+    nextWalk = paused.value ? Number.POSITIVE_INFINITY : 0;
   } catch {
     if (!disposed && token === spriteToken) {
       error.value = '角色图片载入失败，请重新导入角色。';
@@ -200,7 +200,8 @@ function drawPet() {
   ) return;
 
   if (
-    !dragging
+    !paused.value
+    && !dragging
     && !menuOpen.value
     && now > nextWalk
   ) {

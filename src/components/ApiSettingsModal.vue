@@ -9,7 +9,8 @@ import {
   NModal,
   NSpin,
 } from 'naive-ui';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { createRequestGate } from '../request-gate.mjs';
 import { api, errorText } from '../api';
 import type { SettingsInput } from '../types';
 
@@ -18,7 +19,7 @@ const emit = defineEmits<{ 'update:show': [value: boolean] }>();
 
 const showModel = computed({
   get: () => props.show,
-  set: (value: boolean) => emit('update:show', value),
+  set: (value: boolean) => { if (!saving.value) emit('update:show', value); },
 });
 
 const form = reactive<SettingsInput>({
@@ -33,13 +34,17 @@ const loaded = ref(false);
 const saving = ref(false);
 const keyConfigured = ref(false);
 const error = ref('');
+const requests = createRequestGate();
+onBeforeUnmount(() => requests.cancel());
 
 async function load() {
+  const ticket = requests.begin();
   loading.value = true;
   loaded.value = false;
   error.value = '';
   try {
     const settings = await api.getSettings();
+    if (!props.show || !requests.isCurrent(ticket)) return;
     form.baseUrl = settings.baseUrl;
     form.model = settings.model;
     form.advancedModel = settings.advancedModel;
@@ -48,9 +53,9 @@ async function load() {
     keyConfigured.value = settings.keyConfigured;
     loaded.value = true;
   } catch (value) {
-    error.value = errorText(value);
+    if (props.show && requests.isCurrent(ticket)) error.value = errorText(value);
   } finally {
-    loading.value = false;
+    if (requests.isCurrent(ticket)) loading.value = false;
   }
 }
 
@@ -60,6 +65,9 @@ watch(
     if (visible) {
       void load();
     } else {
+      requests.cancel();
+      loaded.value = false;
+      loading.value = false;
       // 关闭弹窗即丢弃本次输入的密钥，不把它留在内存中的表单对象里。
       form.apiKey = '';
       form.clearKey = false;
@@ -162,6 +170,7 @@ async function save() {
           <NFormItem label="API 地址">
             <NInput
               v-model:value="form.baseUrl"
+              :disabled="saving"
               placeholder="https://api.deepseek.com"
               :input-props="{ 'aria-label': 'API 地址', autocomplete: 'off' }"
             />
@@ -169,6 +178,7 @@ async function save() {
           <NFormItem label="聊天模型">
             <NInput
               v-model:value="form.model"
+              :disabled="saving"
               placeholder="deepseek-v4-flash"
               :maxlength="128"
               :input-props="{ 'aria-label': '聊天模型', autocomplete: 'off' }"
@@ -177,6 +187,7 @@ async function save() {
           <NFormItem label="联网 / 附件模型">
             <NInput
               v-model:value="form.advancedModel"
+              :disabled="saving"
               placeholder="deepseek-flash"
               :maxlength="128"
               :input-props="{ 'aria-label': '联网与附件模型', autocomplete: 'off' }"
@@ -192,7 +203,7 @@ async function save() {
               show-password-on="click"
               placeholder="留空保留已有密钥"
               autocomplete="off"
-              :disabled="form.clearKey"
+              :disabled="form.clearKey || saving"
               :input-props="{ 'aria-label': 'API Key', autocomplete: 'new-password' }"
             />
           </NFormItem>

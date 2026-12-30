@@ -30,7 +30,7 @@ const emit = defineEmits<{
 
 const showModel = computed({
   get: () => props.show,
-  set: (value: boolean) => emit('update:show', value),
+  set: (value: boolean) => { if (!saving.value) emit('update:show', value); },
 });
 
 const mac = /Mac/.test(navigator.platform);
@@ -199,6 +199,7 @@ async function save() {
             <NInput
               ref="customInputRef"
               :value="customShortcut"
+              :disabled="saving"
               readonly
               placeholder="例如 Alt+B"
               :input-props="{ 'aria-label': '录入自定义快捷键' }"
