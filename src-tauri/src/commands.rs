@@ -33,14 +33,22 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Snapshot> {
     })
 }
 
-/// 显示独立聊天窗口，不影响桌宠的位置和漫步范围。
+/// 显示独立聊天窗口；若桌宠正贴边收纳，会临时展开并在聊天隐藏后归位。
 #[tauri::command]
 pub fn show_chat(app: tauri::AppHandle) -> Result<()> {
-    crate::docking::restore_pet(app.clone())?;
+    crate::docking::restore_pet_for_chat(app.clone())?;
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     window.show().map_err(|_| AppError::State)?;
     window.set_focus().map_err(|_| AppError::State)?;
     Ok(())
+}
+
+/// 隐藏聊天后尝试回到此前的贴边收纳；用户主动移动过则保持展开。
+#[tauri::command]
+pub fn hide_chat(app: tauri::AppHandle) -> Result<()> {
+    let window = app.get_webview_window("chat").ok_or(AppError::State)?;
+    window.hide().map_err(|_| AppError::State)?;
+    crate::docking::resume_after_chat(app)
 }
 
 /// 切换角色与发送互斥；原子提交偏好后通知两个窗口同步刷新。
@@ -225,12 +233,12 @@ pub fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-/// 全局快捷键切换聊天显隐；打开时同时展开已收纳宠物。
+/// 全局快捷键切换聊天显隐；展开已收纳宠物，隐藏聊天时再归还贴边状态。
 pub fn toggle_chat(app: tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     if window.is_visible().map_err(|_| AppError::State)? {
         window.hide().map_err(|_| AppError::State)?;
-        Ok(())
+        crate::docking::resume_after_chat(app)
     } else {
         show_chat(app)
     }

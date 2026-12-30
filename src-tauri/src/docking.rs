@@ -5,11 +5,56 @@ use crate::{
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
-/// 收纳位置为物理像素；恢复后的短暂保护期避免窗口移动回调立即再次吸附。
+/// 收纳锚点同时保存桌宠恢复位置与边缘标签位置，统一使用物理像素。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DockAnchor {
+    pet: tauri::PhysicalPosition<i32>,
+    edge: tauri::PhysicalPosition<i32>,
+}
+
+/// 当前贴边锚点、为打开聊天而临时展开的锚点，以及恢复后的防重复吸附保护期。
 #[derive(Default)]
 pub struct DockState {
-    position: Option<tauri::PhysicalPosition<i32>>,
+    anchor: Option<DockAnchor>,
+    resume: Option<DockAnchor>,
     suppress_until: Option<Instant>,
+}
+
+impl DockState {
+    /// 成功收纳后记录标签与桌宠位置；任何待恢复状态都应以新的收纳结果为准。
+    fn remember(&mut self, anchor: DockAnchor) {
+        self.anchor = Some(anchor);
+        self.resume = None;
+    }
+
+    /// 展开完成后提交状态；只有打开聊天触发的展开才保留待恢复锚点。
+    fn finish_restore(&mut self, resume_after_chat: bool) {
+        if resume_after_chat {
+            if let Some(anchor) = self.anchor.take() {
+                self.resume = Some(anchor);
+            }
+        } else {
+            self.anchor = None;
+            self.resume = None;
+        }
+    }
+
+    /// 只有桌宠仍在原恢复位置时才允许自动归位，用户移动过就取消。
+    /// 允许 2 个物理像素的窗口管理器取整误差，仍小于前端的拖动阈值。
+    fn pending_resume(&self, current_pet: tauri::PhysicalPosition<i32>) -> Option<DockAnchor> {
+        self.resume.filter(|anchor| {
+            (anchor.pet.x - current_pet.x).abs() <= 2 && (anchor.pet.y - current_pet.y).abs() <= 2
+        })
+    }
+
+    fn finish_resume(&mut self, anchor: DockAnchor) {
+        self.anchor = Some(anchor);
+        self.resume = None;
+    }
+
+    fn cancel_resume(&mut self) {
+        self.resume = None;
+    }
 }
 
 /// 计算左右边缘吸附与标签位置，兼容副屏的负坐标和不同 DPI。
@@ -48,7 +93,7 @@ pub fn placement(
 pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Result<bool> {
     let state = app.state::<AppState>();
     let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
-    if dock.position.is_some()
+    if dock.anchor.is_some()
         || dock
             .suppress_until
             .is_some_and(|until| Instant::now() < until)
@@ -94,33 +139,70 @@ pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Resul
         area.position.y,
         (area.position.y + area.size.height as i32 - size.height as i32).max(area.position.y),
     );
+    let anchor = DockAnchor {
+        pet: tauri::PhysicalPosition::new(pet_x, restore_y),
+        edge: tauri::PhysicalPosition::new(tab_x, tab_y),
+    };
     let edge = app.get_webview_window("edge").ok_or(AppError::State)?;
-    edge.set_position(tauri::PhysicalPosition::new(tab_x, tab_y))
+    edge.set_position(anchor.edge)
         .map_err(|_| AppError::State)?;
     edge.show().map_err(|_| AppError::State)?;
     if pet.hide().is_err() {
         let _ = edge.hide();
         return Err(AppError::State);
     }
-    dock.position = Some(tauri::PhysicalPosition::new(pet_x, restore_y));
+    dock.remember(anchor);
     Ok(true)
 }
 
-/// 从标签、托盘或快捷键恢复宠物；操作成功才清除收纳状态。
+/// 从标签、托盘或快捷键主动恢复宠物，同时取消尚未完成的聊天归位。
 #[tauri::command]
 pub fn restore_pet(app: tauri::AppHandle) -> Result<()> {
+    restore_pet_inner(app, false)
+}
+
+/// 打开聊天时恢复桌宠；若来自贴边收纳，会在聊天隐藏后恢复原标签位置。
+pub fn restore_pet_for_chat(app: tauri::AppHandle) -> Result<()> {
+    restore_pet_inner(app, true)
+}
+
+fn restore_pet_inner(app: tauri::AppHandle, resume_after_chat: bool) -> Result<()> {
     let state = app.state::<AppState>();
     let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
     let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
-    if let Some(position) = dock.position {
-        pet.set_position(position).map_err(|_| AppError::State)?;
+    if let Some(anchor) = dock.anchor {
+        pet.set_position(anchor.pet).map_err(|_| AppError::State)?;
     }
     pet.show().map_err(|_| AppError::State)?;
     if let Some(edge) = app.get_webview_window("edge") {
         edge.hide().map_err(|_| AppError::State)?;
     }
-    dock.position = None;
+    dock.finish_restore(resume_after_chat);
     dock.suppress_until = Some(Instant::now() + Duration::from_secs(2));
+    Ok(())
+}
+
+/// 聊天隐藏后，如果桌宠仍在临时展开的位置，就恢复原贴边标签与收纳状态。
+/// 仅在 Esc、全局快捷键或聊天窗口关闭已经隐藏窗口后调用，不能用于主动“显示桌宠”。
+pub fn resume_after_chat(app: tauri::AppHandle) -> Result<()> {
+    let state = app.state::<AppState>();
+    let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
+    let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
+    let current = pet.outer_position().map_err(|_| AppError::State)?;
+    let Some(anchor) = dock.pending_resume(current) else {
+        // 用户拖动过桌宠，或主动展开/重新收纳已取消待恢复状态。
+        dock.cancel_resume();
+        return Ok(());
+    };
+    let edge = app.get_webview_window("edge").ok_or(AppError::State)?;
+    edge.set_position(anchor.edge)
+        .map_err(|_| AppError::State)?;
+    edge.show().map_err(|_| AppError::State)?;
+    if pet.hide().is_err() {
+        let _ = edge.hide();
+        return Err(AppError::State);
+    }
+    dock.finish_resume(anchor);
     Ok(())
 }
 
@@ -146,5 +228,63 @@ mod tests {
             placement(-1930, -100, 480, 520, (-1920, 0, 1920, 2160), 2.0, (0, 480)),
             Some((-1920, -1920, 188))
         );
+    }
+
+    fn anchor() -> DockAnchor {
+        DockAnchor {
+            pet: tauri::PhysicalPosition::new(1680, 200),
+            edge: tauri::PhysicalPosition::new(1902, 294),
+        }
+    }
+
+    #[test]
+    fn chat_restore_remembers_dock_anchor_and_resumes_after_hide() {
+        let mut dock = DockState::default();
+        let anchor = anchor();
+        dock.remember(anchor);
+        dock.finish_restore(true);
+        assert_eq!(dock.anchor, None);
+        assert_eq!(dock.resume, Some(anchor));
+        assert_eq!(dock.pending_resume(anchor.pet), Some(anchor));
+        assert_eq!(
+            dock.pending_resume(tauri::PhysicalPosition::new(anchor.pet.x + 2, anchor.pet.y,)),
+            Some(anchor)
+        );
+
+        dock.finish_resume(anchor);
+        assert_eq!(dock.anchor, Some(anchor));
+        assert_eq!(dock.resume, None);
+    }
+
+    #[test]
+    fn manual_restore_movement_and_new_dock_cancel_chat_resume() {
+        let mut dock = DockState::default();
+        let anchor = anchor();
+        dock.remember(anchor);
+        dock.finish_restore(false);
+        assert_eq!(dock.anchor, None);
+        assert_eq!(dock.resume, None);
+
+        // 聊天已经打开时再次调用 show_chat，不能覆盖尚未完成的归位锚点。
+        dock.remember(anchor);
+        dock.finish_restore(true);
+        dock.finish_restore(true);
+        assert_eq!(dock.anchor, None);
+        assert_eq!(dock.resume, Some(anchor));
+
+        let moved = tauri::PhysicalPosition::new(anchor.pet.x - 30, anchor.pet.y);
+        assert_eq!(dock.pending_resume(moved), None);
+        dock.cancel_resume();
+        assert_eq!(dock.resume, None);
+
+        dock.remember(anchor);
+        dock.finish_restore(true);
+        let other = DockAnchor {
+            pet: tauri::PhysicalPosition::new(0, 240),
+            edge: tauri::PhysicalPosition::new(0, 334),
+        };
+        dock.remember(other);
+        assert_eq!(dock.anchor, Some(other));
+        assert_eq!(dock.resume, None);
     }
 }

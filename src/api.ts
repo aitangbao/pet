@@ -16,6 +16,7 @@ import type {
 export const api = {
   bootstrap: () => invoke<Snapshot>('bootstrap'),
   showChat: () => invoke<void>('show_chat'),
+  hideChat: () => invoke<void>('hide_chat'),
   selectCharacter: (id: string) => invoke<void>('select_character', { id }),
   importCharacter: () => invoke<boolean>('import_character'),
   sendMessage: (content: string) => invoke<void>('send_message', { content }),

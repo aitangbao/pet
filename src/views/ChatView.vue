@@ -338,7 +338,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
     document.querySelectorAll('.n-base-select-menu, .n-dropdown-menu'),
   ).some(element => element.getClientRects().length > 0);
   if (popupOpen) return;
-  void getCurrentWindow().hide().catch(report);
+  // 隐藏聊天走 Rust 命令，让此前因打开聊天而临时展开的桌宠恢复贴边收纳。
+  void api.hideChat().catch(report);
 }
 
 onMounted(() => {

@@ -99,12 +99,14 @@ fn main() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    let _ = docking::resume_after_chat(window.app_handle().clone());
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::show_chat,
+            commands::hide_chat,
             commands::select_character,
             commands::import_character,
             commands::send_message,
