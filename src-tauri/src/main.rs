@@ -1,0 +1,126 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod attachments;
+mod characters;
+mod commands;
+mod deepseek;
+mod docking;
+mod error;
+mod model;
+mod shortcuts;
+mod storage;
+
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    Emitter, Manager, WindowEvent,
+};
+
+/// 启动桌宠及独立聊天窗口；系统托盘负责隐藏聊天后的恢复和应用退出。
+fn main() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let _ = commands::toggle_chat(app.clone());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let root = app.path().app_data_dir()?;
+            let state = storage::AppState::open(root)?;
+            app.manage(state);
+            shortcuts::initialize(app.handle())?;
+            let chat = MenuItem::with_id(app, "chat", "打开聊天", true, None::<&str>)?;
+            let show = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 pet", true, None::<&str>)?;
+            let shortcut = MenuItem::with_id(app, "shortcut", "聊天快捷键…", true, None::<&str>)?;
+            let prompt = MenuItem::with_id(app, "prompt", "聊天提示词…", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&chat, &shortcut, &prompt, &show, &quit])?;
+            TrayIconBuilder::new()
+                .icon(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/32x32.png"
+                ))?)
+                .tooltip("pet")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "chat" => {
+                        let _ = commands::show_chat(app.clone());
+                    }
+                    "show" => {
+                        let _ = docking::restore_pet(app.clone());
+                    }
+                    "shortcut" => {
+                        let _ = commands::open_preferences(app.clone(), "shortcut".into());
+                    }
+                    "prompt" => {
+                        let _ = commands::open_preferences(app.clone(), "prompt".into());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            // macOS 以配件应用运行，避免桌宠占据 Dock；其他平台不调用专属 API。
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            if let Some(pet) = app.get_webview_window("pet") {
+                if let Some(monitor) = pet.primary_monitor()? {
+                    let area = monitor.work_area();
+                    let scale = monitor.scale_factor();
+                    let size = pet.outer_size()?;
+                    pet.set_position(tauri::PhysicalPosition::new(
+                        area.position.x + area.size.width as i32
+                            - size.width as i32
+                            - (40.0 * scale) as i32,
+                        area.position.y + area.size.height as i32
+                            - size.height as i32
+                            - (20.0 * scale) as i32,
+                    ))?;
+                }
+                pet.show()?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 单 WebviewWindow 的拖放由窗口事件派发；只在释放文件后读取，不在悬停时添加。
+            if let Some(paths) = attachments::window_drop_paths(window.label(), event) {
+                let app = window.app_handle().clone();
+                let paths = paths.to_vec();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(error) = commands::add_dropped_attachments(&app, &paths) {
+                        let _ = app.emit_to("chat", "attachment-error", error.to_string());
+                    }
+                });
+            }
+            // 聊天窗口关闭时保留页面状态；应用只能从托盘或桌宠菜单退出。
+            if window.label() == "chat" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap,
+            commands::show_chat,
+            commands::select_character,
+            commands::import_character,
+            commands::send_message,
+            commands::clear_history,
+            commands::get_settings,
+            commands::save_settings,
+            commands::quit_app,
+            commands::open_preferences,
+            commands::save_chat_options,
+            commands::save_preferences,
+            commands::pending_attachments,
+            commands::pick_attachments,
+            commands::remove_attachment,
+            docking::dock_pet,
+            docking::restore_pet
+        ])
+        .run(tauri::generate_context!())
+        .expect("pet 启动失败，请检查系统 WebView 和应用数据目录权限");
+}

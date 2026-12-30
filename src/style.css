@@ -1,0 +1,92 @@
+/* 页面保持系统字体；桌宠页面透明，聊天页面使用浅海色和足够对比度。 */
+:root { font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #203b49; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; border: 1px solid #d6e5eb; border-radius: 9px; padding: 7px 12px; background: white; color: #24536a; }
+button:hover { background: #edf7fb; }
+button:disabled, select:disabled { cursor: wait; opacity: .55; }
+button:focus-visible, canvas:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #238bb3; outline-offset: 2px; }
+[hidden] { display: none !important; }
+.chat-page { background: #f5f9fb; }
+.chat-page #app { height: 100dvh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 12px; padding: 18px 22px 14px; background: #fff; border-bottom: 1px solid #e5edf0; }
+.brand-mark, .welcome-mark { display: grid; place-items: center; color: #fff; background: #379bc0; width: 44px; height: 44px; border-radius: 15px; font-size: 36px; line-height: 1; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -.3px; }
+header p { margin: 0; font-size: 11px; color: #78919c; }
+.icon-button { border: 0; font-size: 22px; padding: 4px 10px; background: transparent; }
+header .icon-button { margin-left: auto; }
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 12px 20px; }
+select { border: 0; background: transparent; min-width: 0; max-width: 160px; color: #2d687f; font-weight: 600; }
+.toolbar button { font-size: 11px; padding: 4px 8px; }
+.subtle { margin-left: auto; background: transparent; border-color: transparent; color: #7a909b; }
+#messages { flex: 1; overflow: auto; padding: 10px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+.welcome { margin: auto 0; text-align: center; padding: 20px 12px 36px; color: #6b8795; }
+.welcome-mark { margin: 0 auto 22px; width: 70px; height: 70px; font-size: 62px; border-radius: 25px; background: #d9eff7; color: #409abb; }
+.welcome h2 { font-size: 19px; color: #285268; font-weight: 600; }
+.welcome p { font-size: 13px; }
+.bubble { flex-shrink: 0; max-width: 94%; padding: 12px 15px; border-radius: 15px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.assistant { align-self: flex-start; background: #fff; border: 1px solid #e1ebf0; border-top-left-radius: 4px; }
+.user { align-self: flex-end; background: #dceff6; color: #214f65; border-top-right-radius: 4px; }
+.waiting { font-size: 12px; color: #7c96a3; }
+#error { color: #b04747; font-size: 12px; padding: 0 20px; white-space: pre-wrap; }
+#error:empty { display: none; }
+#composer { margin: 12px 16px 16px; background: white; border: 1px solid #d9e7ed; border-radius: 15px; padding: 12px; box-shadow: 0 4px 16px #31566c06; }
+textarea { resize: none; width: 100%; border: 0; outline: none; color: #284856; background: transparent; max-height: 160px; }
+textarea::placeholder { color: #9aacb5; }
+.compose-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.compose-footer span { font-size: 10px; color: #92a6b0; }
+#send, #settings-save { color: white; background: #338fb2; border-color: #338fb2; }
+dialog { border: 1px solid #dce8ed; border-radius: 18px; padding: 24px; width: min(410px, 92vw); box-shadow: 0 20px 70px #163c5730; color: #294f61; }
+dialog::backdrop { background: #16344055; }
+dialog h2 { margin: 0; font-size: 19px; }
+.dialog-title { display: flex; align-items: center; justify-content: space-between; }
+.muted { color: #7c929d; font-size: 12px; }
+label { display: block; margin: 14px 0; font-size: 12px; }
+label input:not([type="checkbox"]) { display: block; width: 100%; margin-top: 6px; border: 1px solid #d4e3e9; border-radius: 8px; padding: 9px 10px; color: #284856; background: #f8fbfc; }
+.check-label { display: flex; gap: 8px; align-items: center; }
+#settings-error { font-size: 12px; color: #b04747; margin: 10px 0; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.danger { color: #b04747; }
+.pet-page { background: transparent !important; overflow: hidden; user-select: none; }
+.pet-page #app { width: 240px; height: 260px; position: relative; padding-top: 24px; }
+#pet { display: block; width: 240px; height: 220px; cursor: grab; touch-action: none; }
+#pet:active { cursor: grabbing; }
+#pet-menu { position: absolute; top: 30px; right: 8px; background: #fffffff5; padding: 5px; border: 1px solid #d4e3e9; border-radius: 10px; box-shadow: 0 5px 18px #18405a25; }
+#pet-menu button { display: block; border: none; width: 100%; text-align: left; padding: 5px 15px; font-size: 12px; }
+.pet-page #error { position: absolute; bottom: 0; background: #fff; max-width: 240px; font-size: 10px; padding: 4px; }
+.preview-note { margin: auto; max-width: 460px; padding: 32px; }
+
+/* 模式开关、附件与聊天偏好维持紧凑布局，适应窄聊天窗口。 */
+.toolbar { flex-wrap: wrap; }
+.mode-toolbar { display: flex; gap: 9px; padding: 5px 20px 0; }
+.mode-toolbar button { border-radius: 8px; padding: 4px 10px; font-size: 12px; background: #edf4f7; border-color: transparent; color: #708c9a; }
+.mode-toolbar button[aria-pressed="true"] { color: #fff; background: #258bca; }
+.mode-toolbar button:disabled { cursor: wait; opacity: .6; }
+#composer { margin-top: 9px; }
+.input-row { display: flex; align-items: flex-start; gap: 7px; }
+#attach { font-size: 20px; padding: 0 2px; }
+#attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.attachment-chip { display: flex; align-items: center; gap: 4px; border: 1px solid #d7e8ef; border-radius: 8px; background: #eef7fa; padding: 3px 5px 3px 9px; font-size: 11px; margin-bottom: 8px; max-width: 100%; }
+.attachment-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-chip button { flex-shrink: 0; padding: 0 5px; border: none; background: transparent; }
+#attachment-notice { margin: 4px 0 8px; font-size: 10px; color: #7f8e98; }
+.message-files { font-size: 11px; color: #568096; border-bottom: 1px solid #cfe0e8; padding-bottom: 5px; margin-bottom: 8px; }
+.search-status { display: block; color: #6f96aa; margin-top: 9px; font-size: 10px; }
+#drop-hint { position: fixed; inset: 12px; z-index: 50; border: 2px dashed #258bca; border-radius: 16px; display: grid; place-items: center; background: #effaffed; color: #258bca; font-size: 18px; pointer-events: none; }
+#preferences { max-height: 90dvh; overflow: auto; }
+#preferences select { display: block; max-width: none; width: 100%; background: #f8fbfc; border: 1px solid #d4e3e9; border-radius: 8px; padding: 8px; margin-top: 6px; font-weight: 400; }
+#system-prompt { display: block; border: 1px solid #d4e3e9; border-radius: 8px; background: #f8fbfc; padding: 9px; margin-top: 7px; min-height: 170px; max-height: none; resize: vertical; }
+#preferences-save { display: block; width: 100%; background: #338fb2; color: #fff; margin-top: 12px; }
+#preferences-error { color: #b04747; font-size: 12px; }
+#shortcut-warning { font-size: 11px; padding: 0 20px; color: #a97932; }
+#shortcut-warning:empty { display: none; }
+.edge-page { background: transparent; overflow: hidden; }
+.edge-page #app { width: 18px; height: 72px; }
+#edge-tab { width: 18px; height: 72px; padding: 0; border: 0; border-radius: 8px; background: linear-gradient(#48aacf, #2882bc); color: white; font-size: 21px; line-height: 1; box-shadow: none; }
+#edge-tab:hover { background: #2284b9; }
+.edge-page #error { padding: 0; font-size: 9px; }
+
+dialog { max-height: 90dvh; overflow: auto; }
+#pet-menu { max-width: 224px; }
+#pet-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

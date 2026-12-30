@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "仅允许本地桌宠和聊天页面执行必要窗口操作；网络和文件访问由 Rust 负责。",
+  "windows": [
+    "pet",
+    "chat",
+    "edge"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-hide"
+  ]
+}
