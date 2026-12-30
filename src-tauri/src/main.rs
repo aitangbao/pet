@@ -120,6 +120,9 @@ fn main() {
             commands::pending_attachments,
             commands::pick_attachments,
             commands::remove_attachment,
+            docking::begin_pet_drag,
+            docking::move_pet_drag,
+            docking::end_pet_drag,
             docking::dock_pet,
             docking::restore_pet
         ])

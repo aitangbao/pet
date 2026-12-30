@@ -17,6 +17,8 @@ import {
 } from '../message-time.mjs';
 import type { Character, Message, PendingMessage } from '../types';
 import BrandMark from './BrandMark.vue';
+import CopyButton from './CopyButton.vue';
+import MarkdownContent from './MarkdownContent.vue';
 
 const props = defineProps<{
   messages: Message[];
@@ -160,7 +162,8 @@ defineExpose({ scrollToBottom });
                 <span>{{ name }}</span>
               </span>
             </div>
-            <p class="message-text">{{ message.content }}</p>
+            <MarkdownContent v-if="message.role === 'assistant'" :content="message.content" />
+            <p v-else class="message-text">{{ message.content }}</p>
             <div
               v-if="message.searchStatus"
               class="search-status"
@@ -172,6 +175,9 @@ defineExpose({ scrollToBottom });
               />
               <span>{{ message.searchStatus }}</span>
             </div>
+          </div>
+          <div v-if="message.role === 'assistant'" class="message-actions">
+            <CopyButton :text="message.content" label="复制回答" />
           </div>
         </div>
       </article>
@@ -397,6 +403,8 @@ defineExpose({ scrollToBottom });
   background: var(--bubble-user);
   color: var(--bubble-user-text);
 }
+
+.message-actions { margin-top: 4px; }
 
 .message-text {
   margin: 0;

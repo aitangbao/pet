@@ -18,9 +18,85 @@ pub struct DockState {
     anchor: Option<DockAnchor>,
     resume: Option<DockAnchor>,
     suppress_until: Option<Instant>,
+    /// 应用内拖动会话；使用令牌隔离延迟到达的旧拖动请求。
+    drag: Option<PetDrag>,
+}
+
+/// 起始鼠标位置和窗口位置均为物理像素，避免混合 DPI 下累计相对位移误差。
+struct PetDrag {
+    token: String,
+    cursor: tauri::PhysicalPosition<f64>,
+    origin: tauri::PhysicalPosition<i32>,
+}
+
+/// 根据当前全局鼠标计算绝对窗口位置，不调用系统窗口拖动或平铺接口。
+fn drag_position(
+    origin: tauri::PhysicalPosition<i32>,
+    start: tauri::PhysicalPosition<f64>,
+    current: tauri::PhysicalPosition<f64>,
+) -> tauri::PhysicalPosition<i32> {
+    tauri::PhysicalPosition::new(
+        (origin.x as f64 + current.x - start.x).round() as i32,
+        (origin.y as f64 + current.y - start.y).round() as i32,
+    )
+}
+
+/// 开始宠物专用拖动；主动移动会取消聊天关闭后的自动归位锚点。
+#[tauri::command]
+pub fn begin_pet_drag(app: tauri::AppHandle) -> Result<String> {
+    let state = app.state::<AppState>();
+    let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
+    let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let cursor = app.cursor_position().map_err(|_| AppError::State)?;
+    let origin = pet.outer_position().map_err(|_| AppError::State)?;
+    dock.drag = Some(PetDrag {
+        token: token.clone(),
+        cursor,
+        origin,
+    });
+    dock.cancel_resume();
+    dock.suppress_until = None;
+    Ok(token)
+}
+
+/// 前端单次等待完成后才发送下一次移动，后端使用系统鼠标坐标避免窗口移动造成反馈抖动。
+#[tauri::command]
+pub fn move_pet_drag(
+    app: tauri::AppHandle,
+    token: String,
+    body_left: f64,
+    body_right: f64,
+) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let dock = state.dock.lock().map_err(|_| AppError::State)?;
+    let Some(drag) = dock.drag.as_ref().filter(|drag| drag.token == token) else {
+        return Ok(false);
+    };
+    let cursor = app.cursor_position().map_err(|_| AppError::State)?;
+    let position = drag_position(drag.origin, drag.cursor, cursor);
+    let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
+    pet.set_position(position).map_err(|_| AppError::State)?;
+    // 提示与松手后的收纳共用几何计算，避免提示出现却不能收纳。
+    Ok(dock_candidate(&pet, body_left, body_right)?.is_some())
+}
+
+/// 结束匹配的拖动；过期令牌不能结束后续的新拖动。
+#[tauri::command]
+pub fn end_pet_drag(app: tauri::AppHandle, token: String) -> Result<()> {
+    let state = app.state::<AppState>();
+    let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
+    dock.finish_drag(&token);
+    Ok(())
 }
 
 impl DockState {
+    fn finish_drag(&mut self, token: &str) {
+        if self.drag.as_ref().is_some_and(|drag| drag.token == token) {
+            self.drag = None;
+        }
+    }
+
     /// 成功收纳后记录标签与桌宠位置；任何待恢复状态都应以新的收纳结果为准。
     fn remember(&mut self, anchor: DockAnchor) {
         self.anchor = Some(anchor);
@@ -79,8 +155,8 @@ pub fn placement(
     } else {
         (right - width).max(left)
     };
-    let tab_width = (18.0 * scale) as i32;
-    let tab_height = (72.0 * scale) as i32;
+    let tab_width = (14.0 * scale) as i32;
+    let tab_height = (40.0 * scale) as i32;
     let tab_x = if left_side { left } else { right - tab_width };
     let pet_y = y.clamp(top, (top + screen_height - height).max(top));
     let tab_y = (pet_y + height / 2 - tab_height / 2)
@@ -88,21 +164,14 @@ pub fn placement(
     Some((pet_x, tab_x, tab_y))
 }
 
-/// 仅在拖动后的空闲检测调用；贴边时显示独立窄标签并隐藏宠物，聊天窗口状态不变。
-#[tauri::command]
-pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Result<bool> {
-    let state = app.state::<AppState>();
-    let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
-    if dock.anchor.is_some()
-        || dock
-            .suppress_until
-            .is_some_and(|until| Instant::now() < until)
-    {
-        return Ok(false);
-    }
-    let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
+/// 实时预览和正式收纳共用角色可见边界、工作区与 DPI 换算。
+fn dock_candidate(
+    pet: &tauri::WebviewWindow,
+    body_left: f64,
+    body_right: f64,
+) -> Result<Option<DockAnchor>> {
     let Some(monitor) = pet.current_monitor().map_err(|_| AppError::State)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let position = pet.outer_position().map_err(|_| AppError::State)?;
     let size = pet.outer_size().map_err(|_| AppError::State)?;
@@ -133,15 +202,34 @@ pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Resul
             (body_right * scale).round() as i32,
         ),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     let restore_y = position.y.clamp(
         area.position.y,
         (area.position.y + area.size.height as i32 - size.height as i32).max(area.position.y),
     );
-    let anchor = DockAnchor {
+    Ok(Some(DockAnchor {
         pet: tauri::PhysicalPosition::new(pet_x, restore_y),
         edge: tauri::PhysicalPosition::new(tab_x, tab_y),
+    }))
+}
+
+/// 仅在拖动后的空闲检测调用；贴边时显示独立窄标签并隐藏宠物，聊天窗口状态不变。
+#[tauri::command]
+pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Result<bool> {
+    let state = app.state::<AppState>();
+    let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
+    if dock.drag.is_some()
+        || dock.anchor.is_some()
+        || dock
+            .suppress_until
+            .is_some_and(|until| Instant::now() < until)
+    {
+        return Ok(false);
+    }
+    let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
+    let Some(anchor) = dock_candidate(&pet, body_left, body_right)? else {
+        return Ok(false);
     };
     let edge = app.get_webview_window("edge").ok_or(AppError::State)?;
     edge.set_position(anchor.edge)
@@ -210,6 +298,29 @@ pub fn resume_after_chat(app: tauri::AppHandle) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn application_drag_uses_absolute_coordinates_without_accumulating_deltas() {
+        let origin = tauri::PhysicalPosition::new(-800, 100);
+        let start = tauri::PhysicalPosition::new(-600.0, 200.0);
+        assert_eq!(
+            drag_position(origin, start, tauri::PhysicalPosition::new(-550.0, 230.0)),
+            tauri::PhysicalPosition::new(-750, 130)
+        );
+        assert_eq!(drag_position(origin, start, start), origin);
+        let mut dock = DockState {
+            drag: Some(PetDrag {
+                token: "new-drag".into(),
+                cursor: start,
+                origin,
+            }),
+            ..Default::default()
+        };
+        dock.finish_drag("old-drag");
+        assert!(dock.drag.is_some());
+        dock.finish_drag("new-drag");
+        assert!(dock.drag.is_none());
+    }
+
+    #[test]
     fn transparent_window_padding_does_not_trigger_docking() {
         assert!(placement(1660, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_none());
         assert!(placement(1760, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_some());
@@ -222,11 +333,11 @@ mod tests {
         assert!(placement(100, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240)).is_none());
         assert_eq!(
             placement(1690, 900, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240)),
-            Some((1680, 1902, 914))
+            Some((1680, 1906, 930))
         );
         assert_eq!(
             placement(-1930, -100, 480, 520, (-1920, 0, 1920, 2160), 2.0, (0, 480)),
-            Some((-1920, -1920, 188))
+            Some((-1920, -1920, 220))
         );
     }
 

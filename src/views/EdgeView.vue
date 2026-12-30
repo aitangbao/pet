@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronForwardOutline } from '@vicons/ionicons5';
+import { ChatbubbleEllipsesOutline } from '@vicons/ionicons5';
 import { NIcon } from 'naive-ui';
 import { ref } from 'vue';
 import { api, errorText } from '../api';
@@ -27,8 +27,8 @@ async function perform(action: () => Promise<unknown>) {
       @contextmenu.prevent="void perform(() => api.restorePet())"
     >
       <NIcon
-        :component="ChevronForwardOutline"
-        :size="16"
+        :component="ChatbubbleEllipsesOutline"
+        :size="11"
       />
       <span
         v-if="error"
@@ -48,12 +48,12 @@ async function perform(action: () => Promise<unknown>) {
 .edge-tab {
   position: relative;
   display: grid;
-  width: 18px;
-  height: 72px;
+  width: 14px;
+  height: 40px;
   padding: 0;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: linear-gradient(#58b6d5, #2c86b2);
   box-shadow:
     0 3px 10px rgb(25 104 139 / 24%),

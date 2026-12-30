@@ -37,6 +37,7 @@ const menuOpen = ref(false);
 const menuX = ref(0);
 const menuY = ref(0);
 const paused = ref(false);
+const dockHint = ref(false);
 
 const selected = computed(() => {
   const current = snapshot.value;
@@ -96,6 +97,7 @@ let walk = { x: 0, velocity: 0 };
 let walkTarget = 0;
 let nextWalk = 0;
 let dragging = false;
+let dragSequence = 0;
 let origin: { x: number; y: number } | null = null;
 let animationTimer: number | undefined;
 let dockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -170,17 +172,23 @@ function checkDock() {
     dockTimer = setTimeout(checkDock, 150);
     return;
   }
-  const canvas = canvasRef.value;
-  if (!canvas || !drawing || !activeManifest || !image.naturalWidth) return;
   try {
-    const pixels = drawing.getImageData(0, 0, canvas.width, canvas.height);
-    const body = alphaBounds(pixels.data, canvas.width, canvas.height);
-    if (!body) return;
-    const ratio = canvas.getBoundingClientRect().width / canvas.width;
-    void perform(() => api.dockPet(body.left * ratio, body.right * ratio));
+    const body = visibleBody();
+    if (body) void perform(() => api.dockPet(body.left, body.right));
   } catch (value) {
     report(value);
   }
+}
+
+/** 角色透明留白不参与吸附；拖动预览与收纳使用同一份可见边界。 */
+function visibleBody() {
+  const canvas = canvasRef.value;
+  if (!canvas || !drawing || !activeManifest || !image.naturalWidth) return null;
+  const pixels = drawing.getImageData(0, 0, canvas.width, canvas.height);
+  const body = alphaBounds(pixels.data, canvas.width, canvas.height);
+  if (!body) return null;
+  const ratio = canvas.getBoundingClientRect().width / canvas.width;
+  return { left: body.left * ratio, right: body.right * ratio };
 }
 
 function drawPet() {
@@ -282,21 +290,45 @@ function handlePointerMove(event: PointerEvent) {
   ) return;
   origin = null;
   dragging = true;
+  dockHint.value = false;
   closeMenu();
+  const sequence = ++dragSequence;
+  // 保留指针捕获，应用内移动不会进入系统窗口平铺；每轮等待 IPC 完成，避免堆积移动请求。
   void perform(async () => {
+    let token: string | undefined;
     try {
-      await getCurrentWindow().startDragging();
+      const body = visibleBody();
+      if (!body) return;
+      token = await api.beginPetDrag();
+      while (!disposed && dragging && sequence === dragSequence) {
+        const ready = await api.movePetDrag(token, body.left, body.right);
+        if (!disposed && dragging && sequence === dragSequence) dockHint.value = ready;
+        await new Promise(resolve => window.setTimeout(resolve, 16));
+      }
     } finally {
-      dragging = false;
-      walkTarget = 0;
+      try {
+        if (token) await api.endPetDrag(token);
+      } finally {
+        // 结束请求失败时也恢复本地状态，避免后续拖动被永久阻塞。
+        if (sequence === dragSequence) {
+          dragging = false;
+          dockHint.value = false;
+          walkTarget = 0;
+          clearTimeout(dockTimer);
+          if (!disposed) checkDock();
+        }
+      }
     }
   });
 }
 
-function handlePointerEnd(event: PointerEvent) {
+function handlePointerEnd() {
   origin = null;
-  if (event.type === 'pointercancel') dragging = false;
+  dragging = false;
+  dockHint.value = false;
 }
+
+function handleDragBlur() { handlePointerEnd(); }
 
 function handleMenuSelect(key: string | number) {
   closeMenu();
@@ -343,6 +375,7 @@ async function registerEvents() {
 }
 
 onMounted(() => {
+  window.addEventListener('blur', handleDragBlur);
   const canvas = canvasRef.value;
   if (canvas) drawing = canvas.getContext('2d');
   animationTimer = window.setInterval(drawPet, 1000 / 30);
@@ -363,6 +396,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  dragging = false;
+  dragSequence++;
+  window.removeEventListener('blur', handleDragBlur);
   if (animationTimer !== undefined) window.clearInterval(animationTimer);
   clearTimeout(dockTimer);
   for (const unlisten of unlisteners.splice(0)) {
@@ -377,6 +413,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pet-view">
+    <div v-if="dockHint" class="dock-hint" role="status">松开收纳</div>
     <canvas
       ref="canvasRef"
       class="pet-canvas"
@@ -420,6 +457,21 @@ onBeforeUnmount(() => {
   height: 100%;
   padding-top: 24px;
   user-select: none;
+}
+
+.dock-hint {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  border: 1px solid rgb(255 255 255 / 65%);
+  border-radius: 12px;
+  background: #237da0;
+  color: white;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .pet-canvas {

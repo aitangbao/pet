@@ -113,8 +113,8 @@ body[data-view="pet"] #app {
 }
 
 body[data-view="edge"] #app {
-  width: 18px;
-  height: 72px;
+  width: 14px;
+  height: 40px;
 }
 
 button,

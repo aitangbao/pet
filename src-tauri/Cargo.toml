@@ -1,6 +1,6 @@
 [package]
 name = "pet"
-version = "0.2.2"
+version = "0.2.5"
 description = "跨平台 pet 桌面宠物"
 edition = "2021"
 license = "MIT"
