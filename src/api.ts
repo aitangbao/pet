@@ -1,0 +1,45 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  AttachmentInfo,
+  ChatOptions,
+  PreferenceSection,
+  Preferences,
+  Settings,
+  SettingsInput,
+  Snapshot,
+} from './types';
+
+/**
+ * 所有 Tauri 命令的唯一前端入口。
+ * 命令名和参数使用后端协议；密钥只经 saveSettings 单向提交，不在类型之外读取。
+ */
+export const api = {
+  bootstrap: () => invoke<Snapshot>('bootstrap'),
+  showChat: () => invoke<void>('show_chat'),
+  selectCharacter: (id: string) => invoke<void>('select_character', { id }),
+  importCharacter: () => invoke<boolean>('import_character'),
+  sendMessage: (content: string) => invoke<void>('send_message', { content }),
+  clearHistory: () => invoke<void>('clear_history'),
+  getSettings: () => invoke<Settings>('get_settings'),
+  saveSettings: (input: SettingsInput) => invoke<void>('save_settings', { input }),
+  openPreferences: (section: Exclude<PreferenceSection, ''>) =>
+    invoke<void>('open_preferences', { section }),
+  savePreferences: (preferences: Preferences) =>
+    invoke<void>('save_preferences', { preferences }),
+  saveChatOptions: (options: ChatOptions) =>
+    invoke<void>('save_chat_options', { options }),
+  pendingAttachments: () => invoke<AttachmentInfo[]>('pending_attachments'),
+  pickAttachments: () => invoke<void>('pick_attachments'),
+  removeAttachment: (id: string) => invoke<void>('remove_attachment', { id }),
+  quitApp: () => invoke<void>('quit_app'),
+  dockPet: (bodyLeft: number, bodyRight: number) =>
+    invoke<void>('dock_pet', { bodyLeft, bodyRight }),
+  restorePet: () => invoke<void>('restore_pet'),
+};
+
+/** 后端返回的中文错误可以直接提示；未知异常不回显对象详情。 */
+export function errorText(error: unknown): string {
+  return typeof error === 'string' && error.trim()
+    ? error
+    : '操作失败，请重试。';
+}

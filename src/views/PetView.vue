@@ -1,0 +1,457 @@
+<script setup lang="ts">
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  ChatbubbleEllipsesOutline,
+  KeyOutline,
+  OptionsOutline,
+  PauseOutline,
+  PlayOutline,
+  PowerOutline,
+} from '@vicons/ionicons5';
+import {
+  NDropdown,
+  NIcon,
+  type DropdownOption,
+} from 'naive-ui';
+import {
+  type Component,
+  computed,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+} from 'vue';
+import { api, errorText } from '../api';
+import { displayShortcut } from '../chat-utils.mjs';
+import { advanceWalk, alphaBounds, frameAt } from '../engine.mjs';
+import type { Manifest, Snapshot } from '../types';
+
+const mac = /Mac/.test(navigator.platform);
+const canvasRef = ref<HTMLCanvasElement | null>(null);
+const snapshot = shallowRef<Snapshot | null>(null);
+const error = ref('');
+const menuOpen = ref(false);
+const menuX = ref(0);
+const menuY = ref(0);
+const paused = ref(false);
+
+const selected = computed(() => {
+  const current = snapshot.value;
+  if (!current) return null;
+  return current.characters.find(
+    character => character.manifest.id === current.selectedId,
+  ) ?? current.characters[0] ?? null;
+});
+
+const shortcutLabel = computed(() =>
+  displayShortcut(snapshot.value?.preferences.shortcut ?? null, mac),
+);
+
+function renderIcon(component: Component) {
+  return () => h(NIcon, { size: 16 }, { default: () => h(component) });
+}
+
+const menuOptions = computed<DropdownOption[]>(() => [
+  {
+    label: '打开聊天',
+    key: 'chat',
+    icon: renderIcon(ChatbubbleEllipsesOutline),
+  },
+  {
+    label: `聊天快捷键（${shortcutLabel.value}）…`,
+    key: 'shortcut',
+    icon: renderIcon(KeyOutline),
+  },
+  {
+    label: '聊天提示词…',
+    key: 'prompt',
+    icon: renderIcon(OptionsOutline),
+  },
+  { type: 'divider', key: 'divider' },
+  {
+    label: paused.value ? '继续散步' : '暂停散步',
+    key: 'walk',
+    icon: renderIcon(paused.value ? PlayOutline : PauseOutline),
+  },
+  {
+    label: '退出 pet',
+    key: 'quit',
+    icon: renderIcon(PowerOutline),
+  },
+]);
+
+let disposed = false;
+let refreshQueue: Promise<void> = Promise.resolve();
+const unlisteners: UnlistenFn[] = [];
+let image = new Image();
+let activeSprite = '';
+let activeManifest: Manifest | null = null;
+let spriteToken = 0;
+let animationState = 'idle';
+let stateUntil = 0;
+let walk = { x: 0, velocity: 0 };
+let walkTarget = 0;
+let nextWalk = 0;
+let dragging = false;
+let origin: { x: number; y: number } | null = null;
+let animationTimer: number | undefined;
+let dockTimer: ReturnType<typeof setTimeout> | undefined;
+let drawing: CanvasRenderingContext2D | null = null;
+let last = performance.now();
+
+function report(value: unknown) {
+  if (!disposed) error.value = errorText(value);
+}
+
+async function perform(action: () => Promise<unknown>) {
+  try {
+    error.value = '';
+    await action();
+  } catch (value) {
+    report(value);
+  }
+}
+
+async function updatePet() {
+  const character = selected.value;
+  if (!character) return;
+  const url = character.spriteUrl;
+  if (
+    activeSprite === url
+    && activeManifest?.id === character.manifest.id
+    && image.complete
+    && image.naturalWidth
+  ) return;
+
+  const token = ++spriteToken;
+  try {
+    const next = new Image();
+    next.src = url;
+    await next.decode();
+    if (disposed || token !== spriteToken) return;
+    image = next;
+    activeSprite = url;
+    activeManifest = character.manifest;
+    walk = { x: 0, velocity: 0 };
+    walkTarget = 0;
+    nextWalk = 0;
+  } catch {
+    if (!disposed && token === spriteToken) {
+      error.value = '角色图片载入失败，请重新导入角色。';
+    }
+  }
+}
+
+async function refreshNow() {
+  snapshot.value = await api.bootstrap();
+  await updatePet();
+}
+
+function refresh(): Promise<void> {
+  const job = refreshQueue.then(refreshNow, refreshNow);
+  refreshQueue = job.catch(() => {});
+  return job;
+}
+
+function scheduleRefresh() {
+  void refresh().catch(report);
+}
+
+function scheduleDockCheck() {
+  clearTimeout(dockTimer);
+  dockTimer = setTimeout(checkDock, 500);
+}
+
+function checkDock() {
+  if (dragging) {
+    dockTimer = setTimeout(checkDock, 150);
+    return;
+  }
+  const canvas = canvasRef.value;
+  if (!canvas || !drawing || !activeManifest || !image.naturalWidth) return;
+  try {
+    const pixels = drawing.getImageData(0, 0, canvas.width, canvas.height);
+    const body = alphaBounds(pixels.data, canvas.width, canvas.height);
+    if (!body) return;
+    const ratio = canvas.getBoundingClientRect().width / canvas.width;
+    void perform(() => api.dockPet(body.left * ratio, body.right * ratio));
+  } catch (value) {
+    report(value);
+  }
+}
+
+function drawPet() {
+  const canvas = canvasRef.value;
+  if (!canvas) return;
+  if (!drawing) drawing = canvas.getContext('2d');
+  const context = drawing;
+  if (!context) return;
+
+  const now = performance.now();
+  const dt = (now - last) / 1000;
+  last = now;
+  if (
+    !activeManifest
+    || !image.complete
+    || !image.naturalWidth
+  ) return;
+
+  if (
+    !dragging
+    && !menuOpen.value
+    && now > nextWalk
+  ) {
+    walkTarget = Math.random() > 0.5
+      ? 0
+      : (Math.random() - 0.5) * 60;
+    nextWalk = now + 4000 + Math.random() * 5000;
+  }
+  if (!dragging && !menuOpen.value) {
+    walk = advanceWalk(walk, dt, walkTarget);
+  }
+  const state = now < stateUntil
+    ? animationState
+    : Math.abs(walk.velocity) > 1
+      ? (walk.velocity < 0 ? 'walkLeft' : 'walkRight')
+      : 'idle';
+  const manifest = activeManifest;
+  const frame = frameAt(manifest, state, now / 1000);
+  const width = image.naturalWidth / manifest.grid.columns;
+  const height = image.naturalHeight / manifest.grid.rows;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingEnabled = !manifest.pixelArt;
+  context.drawImage(
+    image,
+    (frame % manifest.grid.columns) * width,
+    Math.floor(frame / manifest.grid.columns) * height,
+    width,
+    height,
+    60 + walk.x * 2,
+    40,
+    360,
+    360,
+  );
+}
+
+function openMenu(x: number, y: number) {
+  // 菜单放在 240×260 的透明窗口内，预留宽度和完整高度，避免被窗口边缘裁切。
+  menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 198));
+  menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 190));
+  menuOpen.value = true;
+}
+
+function closeMenu() {
+  menuOpen.value = false;
+}
+
+function handleCanvasContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  openMenu(event.clientX, event.clientY);
+}
+
+function handleCanvasKeydown(event: KeyboardEvent) {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    void perform(() => api.showChat());
+    return;
+  }
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+    event.preventDefault();
+    const rect = canvasRef.value?.getBoundingClientRect();
+    openMenu(rect ? rect.width / 2 : 120, rect ? rect.height / 2 : 110);
+  }
+}
+
+function handlePointerDown(event: PointerEvent) {
+  if (event.button !== 0) return;
+  origin = { x: event.clientX, y: event.clientY };
+  canvasRef.value?.setPointerCapture(event.pointerId);
+  animationState = 'happy';
+  stateUntil = performance.now() + 1400;
+}
+
+function handlePointerMove(event: PointerEvent) {
+  if (
+    !origin
+    || dragging
+    || Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < 5
+  ) return;
+  origin = null;
+  dragging = true;
+  closeMenu();
+  void perform(async () => {
+    try {
+      await getCurrentWindow().startDragging();
+    } finally {
+      dragging = false;
+      walkTarget = 0;
+    }
+  });
+}
+
+function handlePointerEnd(event: PointerEvent) {
+  origin = null;
+  if (event.type === 'pointercancel') dragging = false;
+}
+
+function handleMenuSelect(key: string | number) {
+  closeMenu();
+  // 手动下拉菜单关闭后把焦点还给桌宠，键盘用户可以继续用 Enter 或 Shift+F10。
+  void nextTick(() => canvasRef.value?.focus());
+  switch (key) {
+    case 'chat':
+      void perform(() => api.showChat());
+      break;
+    case 'shortcut':
+      void perform(() => api.openPreferences('shortcut'));
+      break;
+    case 'prompt':
+      void perform(() => api.openPreferences('prompt'));
+      break;
+    case 'walk':
+      paused.value = !paused.value;
+      walkTarget = 0;
+      nextWalk = paused.value ? Number.POSITIVE_INFINITY : 0;
+      break;
+    case 'quit':
+      void perform(() => api.quitApp());
+      break;
+    default:
+      break;
+  }
+}
+
+async function registerEvents() {
+  const register = async (pendingListener: Promise<UnlistenFn>) => {
+    const unlisten = await pendingListener;
+    if (disposed) unlisten();
+    else unlisteners.push(unlisten);
+  };
+  await Promise.all([
+    register(listen('session-changed', scheduleRefresh)),
+    register(listen('preferences-changed', scheduleRefresh)),
+    register(listen<string>('pet-emotion', event => {
+      animationState = event.payload;
+      stateUntil = performance.now() + 3500;
+    })),
+    register(getCurrentWindow().onMoved(scheduleDockCheck)),
+  ]);
+}
+
+onMounted(() => {
+  const canvas = canvasRef.value;
+  if (canvas) drawing = canvas.getContext('2d');
+  animationTimer = window.setInterval(drawPet, 1000 / 30);
+  void (async () => {
+    try {
+      await registerEvents();
+    } catch (value) {
+      report(value);
+    }
+    try {
+      await refresh();
+      error.value = '';
+    } catch (value) {
+      report(value);
+    }
+  })();
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  if (animationTimer !== undefined) window.clearInterval(animationTimer);
+  clearTimeout(dockTimer);
+  for (const unlisten of unlisteners.splice(0)) {
+    try {
+      unlisten();
+    } catch {
+      // 窗口销毁阶段不阻断其他监听器的清理。
+    }
+  }
+});
+</script>
+
+<template>
+  <div class="pet-view">
+    <canvas
+      ref="canvasRef"
+      class="pet-canvas"
+      width="480"
+      height="440"
+      tabindex="0"
+      role="button"
+      aria-label="桌宠，双击打开聊天，拖动搬家，右键菜单"
+      @dblclick="perform(() => api.showChat())"
+      @keydown="handleCanvasKeydown"
+      @pointerdown="handlePointerDown"
+      @pointermove="handlePointerMove"
+      @pointerup="handlePointerEnd"
+      @pointercancel="handlePointerEnd"
+      @contextmenu="handleCanvasContextMenu"
+    />
+    <NDropdown
+      trigger="manual"
+      placement="bottom-start"
+      :show="menuOpen"
+      :x="menuX"
+      :y="menuY"
+      :options="menuOptions"
+      @select="handleMenuSelect"
+      @clickoutside="closeMenu"
+    />
+    <div
+      v-if="error"
+      class="pet-error"
+      role="alert"
+    >
+      {{ error }}
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.pet-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding-top: 24px;
+  user-select: none;
+}
+
+.pet-canvas {
+  display: block;
+  width: 240px;
+  height: 220px;
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+
+.pet-canvas:active {
+  cursor: grabbing;
+}
+
+.pet-canvas:focus-visible {
+  border-radius: 28px;
+  outline: 2px solid var(--brand);
+  outline-offset: -8px;
+}
+
+.pet-error {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-width: 240px;
+  padding: 4px 7px;
+  border-radius: 6px 6px 0 0;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: 10px;
+  line-height: 1.45;
+  text-align: center;
+}
+</style>

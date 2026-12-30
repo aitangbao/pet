@@ -6,7 +6,7 @@
 
 散步、眨眼，陪你聊聊今天的问题。
 
-Rust · Tauri 2 · TypeScript
+Rust · Tauri 2 · Vue 3 · TypeScript · Naive UI
 
 </div>
 
@@ -25,6 +25,7 @@ pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时�
 - **聊天定制**：预设或自定义全局快捷键，自定义提示词，随时恢复角色默认。
 - **贴边收纳**：拖到屏幕左侧或右侧收起为窄标签，点击展开并打开聊天。
 - **本地保存**：聊天历史和 API 配置保存在本机，配置保存后下次发送即生效。
+- **明暗主题**：聊天窗口跟随系统外观自动切换明暗主题。
 - **系统托盘**：重新打开聊天、显示桌宠和退出应用。
 
 聊天正文目前以保留换行的纯文本显示。透明窗口的留白区域仍会接收鼠标事件。当前不提供语音或笔记检索功能。
@@ -60,6 +61,7 @@ npm run tauri dev
 | 双击桌宠 | 打开聊天 |
 | 拖动桌宠 | 移动到新的位置 |
 | 右键桌宠 | 打开聊天、设置快捷键或提示词、暂停散步或退出 |
+| 聚焦桌宠后按 Shift + F10 | 从键盘打开桌宠菜单 |
 | 拖到屏幕左右边缘 | 收纳为窄标签 |
 | 点击边缘标签 | 展开宠物并打开聊天 |
 | 右键边缘标签 | 仅展开宠物 |
@@ -183,6 +185,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
 npm run tauri build
 ```
 
+`npm run build` 会先执行 Vue / TypeScript 类型检查，再打包前端资源。
+
 安装包位于 `src-tauri/target/release/bundle/`，需要在相应操作系统构建。项目未配置发布证书、macOS 公证或自动更新。
 
 macOS 本地开发可使用 `npm run install:mac`：检查、测试和打包成功后更新 `/Applications/pet.app`，旧应用备份到 `.installed-backups/`。更新不会删除用户配置和聊天记录。
@@ -205,9 +209,20 @@ git push origin v0.2.1
 
 ```text
 pet/
-├── src/                 # 界面、Canvas 动画与样式
+├── src/
+│   ├── api.ts           # Tauri 命令与前端类型契约
+│   ├── components/      # 消息、输入区、设置弹窗与品牌标识
+│   ├── views/           # 聊天、桌宠、边缘标签、浏览器预览
+│   ├── App.vue          # 明暗主题与窗口视图选择
+│   ├── main.ts          # Vue 应用入口
+│   ├── engine.mjs       # 桌宠动画与运动算法
+│   ├── message-time.mjs # 本地聊天时间格式
+│   ├── style.css        # 主题变量与窗口级样式
+│   ├── theme.ts         # Naive UI 明暗主题覆盖
+│   └── types.ts         # 快照、角色、设置与消息类型
 ├── resources/characters/ # 内置角色素材
-├── tests/               # 动画与运动边界测试
+├── public/favicon.png   # 浏览器预览页图标
+├── tests/               # 动画、运动边界与时间格式测试
 ├── scripts/             # 本地构建与安装
 └── src-tauri/
     ├── src/             # 角色、对话、配置与持久化
