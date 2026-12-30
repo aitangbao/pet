@@ -21,14 +21,11 @@ concurrency:
 
 jobs:
   prepare:
-    name: Validate version and prepare draft
+    name: Validate release version
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
-      release_id: ${{ steps.release.outputs.id }}
-      draft: ${{ steps.release.outputs.draft }}
+      notes: ${{ steps.notes.outputs.body }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,18 +39,10 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: node scripts/check-release-version.mjs
-      - name: Create or reuse release
-        id: release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+      - name: Prepare release notes
+        id: notes
         run: |
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-info.json; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "pet $RELEASE_TAG" --notes-file .github/release-notes.md
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release-info.json
-          fi
-          node -e 'const fs = require("node:fs"); const r = JSON.parse(fs.readFileSync("release-info.json", "utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${r.id}\ndraft=${r.draft}\n`);'
+          node -e 'const fs = require("node:fs"); const body = fs.readFileSync(".github/release-notes.md", "utf8"); fs.appendFileSync(process.env.GITHUB_OUTPUT, `body<<__PET_NOTES__\n${body}\n__PET_NOTES__\n`);'
 
   build:
     name: ${{ matrix.name }}
@@ -115,9 +104,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          releaseId: ${{ needs.prepare.outputs.release_id }}
           tagName: ${{ needs.prepare.outputs.tag }}
-          releaseDraft: ${{ needs.prepare.outputs.draft == 'true' }}
+          releaseName: pet v__VERSION__
+          releaseBody: ${{ needs.prepare.outputs.notes }}
+          releaseDraft: true
           uploadUpdaterJson: false
           args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
 
@@ -129,8 +119,13 @@ jobs:
       contents: write
     steps:
       - name: Publish release after all platforms pass
+        uses: actions/github-script@v9
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release edit "$RELEASE_TAG" --draft=false --latest
+        with:
+          script: |
+            const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
+            const release = releases.find(item => item.tag_name === process.env.RELEASE_TAG);
+            if (!release) throw new Error('找不到本版本的 Release 草稿。');
+            await github.rest.repos.updateRelease({ ...context.repo, release_id: release.id, draft: false, make_latest: 'true' });
+            await core.summary.addHeading('pet 发布完成').addLink(process.env.RELEASE_TAG, release.html_url).write();
