@@ -31,6 +31,7 @@ import {
 import { api, errorText } from '../api';
 import ApiSettingsModal from '../components/ApiSettingsModal.vue';
 import BrandMark from '../components/BrandMark.vue';
+import AppVersion from '../components/AppVersion.vue';
 import ClearHistoryModal from '../components/ClearHistoryModal.vue';
 import ComposerBox from '../components/ComposerBox.vue';
 import MessageList from '../components/MessageList.vue';
@@ -415,7 +416,7 @@ onBeforeUnmount(() => {
         <div class="brand-lockup">
           <BrandMark :size="42" />
           <div>
-            <h1>pet</h1>
+            <h1>pet <AppVersion /></h1>
             <p>桌面上的小小陪伴</p>
           </div>
         </div>

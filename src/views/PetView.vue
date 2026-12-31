@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ChatbubbleEllipsesOutline,
+  CheckmarkOutline,
+  LogInOutline,
   KeyOutline,
   OptionsOutline,
   PauseOutline,
@@ -27,6 +29,7 @@ import {
 import { api, errorText } from '../api';
 import { displayShortcut } from '../chat-utils.mjs';
 import { advanceWalk, alphaBounds, frameAt } from '../engine.mjs';
+import { createRequestGate } from '../request-gate.mjs';
 import type { Manifest, Snapshot } from '../types';
 
 const mac = /Mac/.test(navigator.platform);
@@ -37,6 +40,10 @@ const menuOpen = ref(false);
 const menuX = ref(0);
 const menuY = ref(0);
 const paused = ref(false);
+const startupEnabled = ref<boolean | null>(null);
+const startupLoading = ref(false);
+const startupBusy = ref(false);
+const startupRequests = createRequestGate();
 const dockHint = ref(false);
 const dockHintPosition = ref({ top: 34, left: 120 });
 
@@ -71,6 +78,15 @@ const menuOptions = computed<DropdownOption[]>(() => [
     label: '聊天提示词…',
     key: 'prompt',
     icon: renderIcon(OptionsOutline),
+  },
+  {
+    label: startupBusy.value ? '登录时自动启动（设置中…）'
+      : startupLoading.value ? '登录时自动启动（读取中…）'
+        : startupEnabled.value === null ? '登录时自动启动（不可用）'
+          : `登录时自动启动（${startupEnabled.value ? '已开启' : '已关闭'}）`,
+    key: 'startup',
+    disabled: startupLoading.value || startupBusy.value || startupEnabled.value === null,
+    icon: renderIcon(startupEnabled.value ? CheckmarkOutline : LogInOutline),
   },
   { type: 'divider', key: 'divider' },
   {
@@ -255,11 +271,51 @@ function drawPet() {
   );
 }
 
+/** 每次打开右键菜单读取系统注册状态；旧请求不能覆盖后续切换结果。 */
+async function loadStartup() {
+  if (startupBusy.value) return;
+  const ticket = startupRequests.begin();
+  startupLoading.value = true;
+  try {
+    const status = await api.getStartupStatus();
+    if (disposed || !startupRequests.isCurrent(ticket)) return;
+    startupEnabled.value = status.enabled;
+    if (status.warning) report(status.warning);
+  } catch (value) {
+    if (!disposed && startupRequests.isCurrent(ticket)) {
+      startupEnabled.value = null;
+      report(value);
+    }
+  } finally {
+    if (!disposed && startupRequests.isCurrent(ticket)) startupLoading.value = false;
+  }
+}
+
+/** 菜单点击后立即设置；成功前保持原显示状态，防止重复点击和错误提示已开启。 */
+async function toggleStartup() {
+  if (startupBusy.value || startupLoading.value || startupEnabled.value === null) return;
+  const enabled = !startupEnabled.value;
+  startupBusy.value = true;
+  startupRequests.cancel();
+  try {
+    const status = await api.setStartupEnabled(enabled);
+    if (!disposed) startupEnabled.value = status.enabled;
+  } catch (value) {
+    if (!disposed) {
+      startupEnabled.value = null;
+      report(value);
+    }
+  } finally {
+    if (!disposed) startupBusy.value = false;
+  }
+}
+
 function openMenu(x: number, y: number) {
-  // 菜单放在 240×260 的透明窗口内，预留宽度和完整高度，避免被窗口边缘裁切。
-  menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 198));
-  menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 190));
+  // 新增启动开关后使用紧凑菜单，预留完整高度，避免透明窗口裁切菜单项。
+  menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 224));
+  menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 232));
   menuOpen.value = true;
+  void loadStartup();
 }
 
 function closeMenu() {
@@ -355,6 +411,9 @@ function handleMenuSelect(key: string | number) {
     case 'prompt':
       void perform(() => api.openPreferences('prompt'));
       break;
+    case 'startup':
+      void perform(toggleStartup);
+      break;
     case 'walk':
       paused.value = !paused.value;
       walkTarget = 0;
@@ -407,6 +466,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  startupRequests.cancel();
   dragging = false;
   dragSequence++;
   window.removeEventListener('blur', handleDragBlur);
@@ -447,6 +507,9 @@ onBeforeUnmount(() => {
       @contextmenu="handleCanvasContextMenu"
     />
     <NDropdown
+      size="small"
+      scrollable
+      :style="{ maxHeight: '244px', maxWidth: '224px' }"
       trigger="manual"
       placement="bottom-start"
       :show="menuOpen"

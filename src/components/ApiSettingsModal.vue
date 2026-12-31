@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { createRequestGate } from '../request-gate.mjs';
 import { api, errorText } from '../api';
 import type { SettingsInput } from '../types';
+import AppVersion from './AppVersion.vue';
 
 const props = defineProps<{ show: boolean }>();
 const emit = defineEmits<{ 'update:show': [value: boolean] }>();
@@ -119,6 +120,7 @@ async function save() {
     :mask-closable="!saving"
     :close-on-esc="!saving"
   >
+    <AppVersion class="settings-version" />
     <div class="modal-scroll">
       <div
         v-if="loading"
@@ -257,6 +259,7 @@ async function save() {
 </template>
 
 <style scoped>
+.settings-version { display: block; margin-bottom: 12px; }
 .modal-loading {
   display: flex;
   align-items: center;

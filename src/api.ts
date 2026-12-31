@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
 import type {
   AttachmentInfo,
   ChatOptions,
@@ -15,6 +16,7 @@ import type {
  * 命令名和参数使用后端协议；密钥只经 saveSettings 单向提交，不在类型之外读取。
  */
 export const api = {
+  getAppVersion: () => getVersion(),
   bootstrap: () => invoke<Snapshot>('bootstrap'),
   getStartupStatus: () => invoke<StartupStatus>('get_startup_status'),
   setStartupEnabled: (enabled: boolean) => invoke<StartupStatus>('set_startup_enabled', { enabled }),
