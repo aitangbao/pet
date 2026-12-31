@@ -14,6 +14,16 @@ pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时�
 
 支持 macOS、Windows 和 Linux 的构建。当前主要在 macOS 开发与验证，其他平台仍需实机测试。
 
+## 应用截图
+
+**聊天窗口**
+
+<img src="docs/screenshots/chat-window.png" alt="pet 聊天窗口，包含角色选择、聊天消息、联网搜索与深度思考开关以及文件附件入口" width="800" />
+
+**回答链接与一键复制**
+
+<img src="docs/screenshots/reply-links-and-copy.png" alt="pet 回答中的网页链接、联网搜索状态与复制回答按钮" width="800" />
+
 ## 功能
 
 - **桌面陪伴**：透明无边框、置顶窗口，单击互动、双击聊天、拖动搬家。
@@ -195,6 +205,8 @@ npm run tauri build
 macOS 本地开发可使用 `npm run install:mac`：检查、测试和打包成功后更新 `/Applications/pet.app`，旧应用备份到 `.installed-backups/`。更新不会删除用户配置和聊天记录。
 
 ## 自动发布
+
+普通提交并推送 `main` 只更新源码，不触发打包发布。需要发布版本时，再创建并推送版本标签。
 
 将 `package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本保持一致，提交后推送对应标签：
 
