@@ -13,7 +13,7 @@ import {
   type InputInst,
 } from 'naive-ui';
 import { computed, ref } from 'vue';
-import { fileSize } from '../chat-utils.mjs';
+import { fileSize, composerEnterAction } from '../chat-utils.mjs';
 import type { AttachmentInfo } from '../types';
 
 const props = defineProps<{
@@ -37,12 +37,16 @@ const canSend = computed(
   () => props.modelValue.trim().length > 0 || props.attachments.length > 0,
 );
 
+// 在输入框外层跟踪组词状态，失焦时清理，避免切换窗口后无法发送。
+const composing = ref(false);
+
+/** 选词和换行交给输入框处理，只有独立按下的回车才允许发送。 */
 function handleKeydown(event: KeyboardEvent) {
   if (props.disabled) return;
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    emit('send');
-  }
+  const action = composerEnterAction(event, composing.value);
+  if (action === 'native') return;
+  event.preventDefault();
+  if (action === 'send' && canSend.value && !props.busy) emit('send');
 }
 
 function focus() {
@@ -90,7 +94,12 @@ defineExpose({ focus });
       </p>
     </div>
 
-    <div class="input-row">
+    <div
+      class="input-row"
+      @compositionstart.capture="composing = true"
+      @compositionend.capture="composing = false"
+      @focusout="composing = false"
+    >
       <NTooltip>
         <template #trigger>
           <NButton
