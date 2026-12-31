@@ -17,6 +17,14 @@ pub enum AppError {
     Busy,
     #[error("应用状态暂不可用，请重新启动。")]
     State,
+    #[error("自动启动设置失败，请检查系统登录项权限后重试。")]
+    Autostart(#[source] tauri_plugin_autostart::Error),
+    #[error("自动启动设置未保存，且恢复原状态失败。请重新打开设置确认系统状态。")]
+    StartupRollback {
+        #[source]
+        original: Box<AppError>,
+        rollback: Box<AppError>,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;

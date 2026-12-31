@@ -75,3 +75,9 @@ export interface PendingMessage {
   waitingText: string;
   baseLastMessageId: string | null;
 }
+
+/** 自动启动状态直接读取操作系统；warning 用于展示首次注册未完成的原因。 */
+export interface StartupStatus {
+  enabled: boolean;
+  warning: string | null;
+}

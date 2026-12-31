@@ -1,6 +1,6 @@
 [package]
 name = "pet"
-version = "0.2.9"
+version = "0.2.10"
 description = "跨平台 pet 桌面宠物"
 edition = "2021"
 license = "MIT"
@@ -23,6 +23,7 @@ thiserror = "2"
 rfd = "0.15"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
 
 [dev-dependencies]
 httpmock = "0.8"

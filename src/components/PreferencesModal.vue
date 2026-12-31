@@ -7,11 +7,13 @@ import {
   NInput,
   NModal,
   NSelect,
+  NSwitch,
   type InputInst,
   type SelectInst,
   type SelectOption,
 } from 'naive-ui';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { createRequestGate } from '../request-gate.mjs';
 import { api, errorText } from '../api';
 import { displayShortcut, shortcutFromEvent } from '../chat-utils.mjs';
 import type { PreferenceSection, Preferences } from '../types';
@@ -30,7 +32,7 @@ const emit = defineEmits<{
 
 const showModel = computed({
   get: () => props.show,
-  set: (value: boolean) => { if (!saving.value) emit('update:show', value); },
+  set: (value: boolean) => { if (!saving.value && !startupSaving.value) emit('update:show', value); },
 });
 
 const mac = /Mac/.test(navigator.platform);
@@ -51,6 +53,52 @@ const customShortcut = ref('');
 const systemPrompt = ref('');
 const error = ref('');
 const saving = ref(false);
+const startupEnabled = ref(false);
+const startupLoading = ref(false);
+const startupLoaded = ref(false);
+const startupSaving = ref(false);
+const startupError = ref('');
+const startupWarning = ref('');
+const startupRequests = createRequestGate();
+onBeforeUnmount(() => startupRequests.cancel());
+
+/** 每次打开设置读取系统状态，旧请求在关闭或重新打开后失效。 */
+async function loadStartup() {
+  const ticket = startupRequests.begin();
+  startupLoading.value = true;
+  startupLoaded.value = false;
+  startupError.value = '';
+  startupWarning.value = '';
+  try {
+    const status = await api.getStartupStatus();
+    if (!props.show || !startupRequests.isCurrent(ticket)) return;
+    startupEnabled.value = status.enabled;
+    startupWarning.value = status.warning ?? '';
+    startupLoaded.value = true;
+  } catch (value) {
+    if (props.show && startupRequests.isCurrent(ticket)) startupError.value = errorText(value);
+  } finally {
+    if (startupRequests.isCurrent(ticket)) startupLoading.value = false;
+  }
+}
+
+/** 系统操作立即生效，成功前不切换开关；失败后读回真实状态，避免误报已设置。 */
+async function changeStartup(enabled: boolean) {
+  if (saving.value || startupSaving.value || !startupLoaded.value) return;
+  startupSaving.value = true;
+  startupError.value = '';
+  try {
+    const status = await api.setStartupEnabled(enabled);
+    startupEnabled.value = status.enabled;
+    startupWarning.value = status.warning ?? '';
+  } catch (value) {
+    const message = errorText(value);
+    await loadStartup();
+    startupError.value = message;
+  } finally {
+    startupSaving.value = false;
+  }
+}
 const selectRef = ref<SelectInst | null>(null);
 const customInputRef = ref<InputInst | null>(null);
 const promptRef = ref<InputInst | null>(null);
@@ -76,8 +124,17 @@ function hydrate() {
 watch(
   () => props.show,
   visible => {
-    if (visible) hydrate();
-    else error.value = '';
+    if (visible) {
+      hydrate();
+      void loadStartup();
+    } else {
+      error.value = '';
+      startupRequests.cancel();
+      startupLoaded.value = false;
+      startupLoading.value = false;
+      startupError.value = '';
+      startupWarning.value = '';
+    }
   },
 );
 
@@ -124,12 +181,12 @@ watch(
 );
 
 function close() {
-  if (saving.value) return;
+  if (saving.value || startupSaving.value) return;
   showModel.value = false;
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || startupSaving.value) return;
   if (shortcutChoice.value === 'custom' && !customShortcut.value) {
     error.value = '请先点击输入框并按下新的组合键。';
     return;
@@ -163,9 +220,9 @@ async function save() {
     preset="card"
     title="聊天设置"
     :style="{ width: 'min(445px, calc(100vw - 24px))' }"
-    :closable="!saving"
-    :mask-closable="!saving"
-    :close-on-esc="!saving"
+    :closable="!saving && !startupSaving"
+    :mask-closable="!saving && !startupSaving"
+    :close-on-esc="!saving && !startupSaving"
     @after-enter="focusSection"
   >
     <div class="modal-scroll">
@@ -178,12 +235,28 @@ async function save() {
           :show-feedback="false"
           @submit.prevent="save"
         >
+          <NFormItem label="开机自动启动">
+            <NSwitch
+              :value="startupEnabled"
+              :loading="startupLoading || startupSaving"
+              :disabled="saving || startupLoading || startupSaving || !startupLoaded"
+              aria-label="开机自动启动"
+              @update:value="changeStartup"
+            />
+            <p class="field-hint">首次打开默认开启，在登录系统后启动桌宠。此开关立即生效，主动关闭后会记住你的选择。</p>
+            <NAlert v-if="startupWarning" type="warning" :bordered="false" class="modal-error">{{ startupWarning }}</NAlert>
+            <NAlert v-if="startupError" type="error" :bordered="false" class="modal-error">
+              {{ startupError }}
+              <NButton text type="primary" size="small" :disabled="startupLoading || startupSaving" @click="loadStartup">重新读取</NButton>
+            </NAlert>
+          </NFormItem>
+
           <NFormItem label="全局聊天快捷键">
             <NSelect
               ref="selectRef"
               :value="shortcutChoice"
               :options="shortcutOptions"
-              :disabled="saving"
+              :disabled="saving || startupSaving"
               :input-props="{ 'aria-label': '全局聊天快捷键' }"
               @update:value="selectShortcut"
             />
@@ -199,7 +272,7 @@ async function save() {
             <NInput
               ref="customInputRef"
               :value="customShortcut"
-              :disabled="saving"
+              :disabled="saving || startupSaving"
               readonly
               placeholder="例如 Alt+B"
               :input-props="{ 'aria-label': '录入自定义快捷键' }"
@@ -218,7 +291,7 @@ async function save() {
               :autosize="{ minRows: 5, maxRows: 9 }"
               :maxlength="16000"
               placeholder="留空使用当前角色的默认提示词"
-              :disabled="saving"
+              :disabled="saving || startupSaving"
               :input-props="{ 'aria-label': '聊天提示词' }"
             />
           </NFormItem>
@@ -230,7 +303,7 @@ async function save() {
             text
             type="primary"
             size="small"
-            :disabled="saving"
+            :disabled="saving || startupSaving"
             @click="resetPrompt"
           >
             恢复角色默认
@@ -249,7 +322,7 @@ async function save() {
 
           <div class="modal-actions">
             <NButton
-              :disabled="saving"
+              :disabled="saving || startupSaving"
               @click="close"
             >
               取消
@@ -258,6 +331,7 @@ async function save() {
               type="primary"
               attr-type="submit"
               :loading="saving"
+              :disabled="startupSaving"
             >
               保存聊天设置
             </NButton>

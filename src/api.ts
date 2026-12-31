@@ -7,6 +7,7 @@ import type {
   Settings,
   SettingsInput,
   Snapshot,
+  StartupStatus,
 } from './types';
 
 /**
@@ -15,6 +16,8 @@ import type {
  */
 export const api = {
   bootstrap: () => invoke<Snapshot>('bootstrap'),
+  getStartupStatus: () => invoke<StartupStatus>('get_startup_status'),
+  setStartupEnabled: (enabled: boolean) => invoke<StartupStatus>('set_startup_enabled', { enabled }),
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   showChat: () => invoke<void>('show_chat'),
   hideChat: () => invoke<void>('hide_chat'),

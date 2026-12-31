@@ -9,6 +9,7 @@ mod error;
 mod external;
 mod model;
 mod shortcuts;
+mod startup;
 mod storage;
 
 use tauri::{
@@ -20,6 +21,12 @@ use tauri::{
 /// 启动桌宠及独立聊天窗口；系统托盘负责隐藏聊天后的恢复和应用退出。
 fn main() {
     tauri::Builder::default()
+        .manage(startup::StartupState::default())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("pet")
+                .build(),
+        )
         // 外链统一经受限命令打开，关闭插件的自动点击代理，避免重复打开。
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -39,6 +46,7 @@ fn main() {
             let root = app.path().app_data_dir()?;
             let state = storage::AppState::open(root)?;
             app.manage(state);
+            startup::initialize(app.handle())?;
             shortcuts::initialize(app.handle())?;
             let chat = MenuItem::with_id(app, "chat", "打开聊天", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
@@ -112,6 +120,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            startup::get_startup_status,
+            startup::set_startup_enabled,
             external::open_external_url,
             commands::show_chat,
             commands::hide_chat,

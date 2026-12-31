@@ -10,3 +10,4 @@ __pycache__/
 config.json
 session.json
 *.log
+startup.json
