@@ -9,11 +9,6 @@ use core_foundation::{
     string::{CFString, CFStringRef},
 };
 use tauri::{Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
-
-const SCREEN: &str = "Alt+Shift+S";
-const TEXT: &str = "Alt+Shift+T";
-
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
@@ -56,7 +51,7 @@ fn selection() -> Result<String> {
     let system = unsafe {
         if !AXIsProcessTrusted() {
             return Err(AppError::Validation(
-                "请在系统设置 → 隐私与安全性 → 辅助功能中允许 pet，再选中文字并按 ⌥⇧T。".into(),
+                "请在系统设置 → 隐私与安全性 → 辅助功能中允许 pet，再选中文字并按下选中文字提问快捷键。".into(),
             ));
         }
         let ptr = AXUIElementCreateSystemWide();
@@ -132,41 +127,4 @@ pub fn run(app: tauri::AppHandle, screen: bool) {
             Ok(None) => {}
         }
     });
-}
-
-/// 已有聊天快捷键优先，避免升级后改变用户原有快捷键含义。
-pub fn register(app: &tauri::AppHandle, state: &AppState) -> Result<()> {
-    for key in [SCREEN, TEXT] {
-        if app.global_shortcut().is_registered(key) || app.global_shortcut().register(key).is_err()
-        {
-            let mut warning = state.shortcut_warning.lock().map_err(|_| AppError::State)?;
-            warning
-                .get_or_insert_default()
-                .push_str(&format!(" 快捷提问 {key} 已被占用。"));
-        }
-    }
-    Ok(())
-}
-
-/// 只分派本应用实际注册的辅助按键，原有聊天组合键继续切换窗口。
-pub fn dispatch(app: &tauri::AppHandle, key: &Shortcut) -> bool {
-    let state = app.state::<AppState>();
-    // 修改快捷键时注册操作可能正在等待主线程，事件回调不能反向等待锁。
-    let Ok(registered) = state.registered_shortcut.try_lock() else {
-        return true;
-    };
-    if registered
-        .as_deref()
-        .and_then(|s| s.parse::<Shortcut>().ok())
-        .as_ref()
-        == Some(key)
-    {
-        return false;
-    }
-    let screen = SCREEN.parse::<Shortcut>().ok().as_ref() == Some(key);
-    if screen || TEXT.parse::<Shortcut>().ok().as_ref() == Some(key) {
-        run(app.clone(), screen);
-        return true;
-    }
-    false
 }

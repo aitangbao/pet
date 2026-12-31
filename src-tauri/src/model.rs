@@ -130,6 +130,10 @@ pub struct ChatOptions {
 pub struct Preferences {
     /// 插件格式的组合键，例如 Alt+B；None 为关闭。
     pub shortcut: Option<String>,
+    /// macOS 框选截图快捷键。旧配置缺失时沿用原组合，显式 null 表示关闭。
+    pub screenshot_shortcut: Option<String>,
+    /// macOS 引用选中文字快捷键，独立于聊天窗口的显隐操作。
+    pub selection_shortcut: Option<String>,
     /// 对全部角色生效的自定义提示词；空白时使用当前角色默认值。
     pub system_prompt: String,
     #[serde(flatten)]
@@ -140,6 +144,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             shortcut: Some("Alt+B".into()),
+            screenshot_shortcut: Some("Alt+Shift+S".into()),
+            selection_shortcut: Some("Alt+Shift+T".into()),
             system_prompt: String::new(),
             options: ChatOptions::default(),
         }

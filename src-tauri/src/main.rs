@@ -37,13 +37,9 @@ fn main() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _key, event| {
+                .with_handler(|app, key, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        #[cfg(target_os = "macos")]
-                        if quick_ask::dispatch(app, _key) {
-                            return;
-                        }
-                        let _ = commands::toggle_chat(app.clone());
+                        shortcuts::dispatch(app, key);
                     }
                 })
                 .build(),
@@ -54,8 +50,6 @@ fn main() {
             app.manage(state);
             startup::initialize(app.handle())?;
             shortcuts::initialize(app.handle())?;
-            #[cfg(target_os = "macos")]
-            quick_ask::register(app.handle(), &app.state::<storage::AppState>())?;
             let chat = MenuItem::with_id(app, "chat", "打开聊天", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 pet", true, None::<&str>)?;
@@ -171,6 +165,7 @@ fn main() {
             commands::open_preferences,
             commands::save_chat_options,
             commands::save_preferences,
+            shortcuts::set_shortcut_recording,
             commands::pending_attachments,
             commands::paste_image,
             commands::preview_image,

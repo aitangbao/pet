@@ -142,7 +142,9 @@ npm run tauri dev
 
 在聊天工具栏的“聊天设置”、桌宠右键菜单或系统托盘中打开设置。
 
-快捷键预设为 `Alt+B`、`Ctrl+Shift+Space`、`CommandOrControl+Shift+J`，也可以选择关闭或录入自定义组合。自定义组合需包含 Ctrl、Command 或 Alt/Option，注册冲突会提示更换；Linux 可用性取决于桌面环境。
+macOS 的截图提问和选中文字提问默认分别使用 ⌥ ⇧ S 和 ⌥ ⇧ T。在「聊天设置 → 全局快捷键」里可以分别自定义或关闭，保存后立即生效。pet 在后台运行时也可使用。
+
+打开或隐藏聊天的快捷键预设为 `Alt+B`、`Ctrl+Shift+Space`、`CommandOrControl+Shift+J`，也可以选择关闭或录入自定义组合。自定义组合需包含 Ctrl、Command 或 Alt/Option，注册冲突会提示更换；Linux 可用性取决于桌面环境。
 
 提示词留空时使用当前角色默认性格；填写自定义内容后，对全部角色生效。点击“恢复角色默认”并保存即可还原。提示词、快捷键和对话开关保存在配置文件同目录的 `preferences.json`。
 
