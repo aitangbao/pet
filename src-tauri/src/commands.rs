@@ -37,6 +37,12 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Snapshot> {
 #[tauri::command]
 pub fn show_chat(app: tauri::AppHandle) -> Result<()> {
     crate::docking::restore_pet_for_chat(app.clone())?;
+    show_chat_window(&app)
+}
+
+/// 仅显示并聚焦聊天窗口，不改变桌宠的可见性、贴边锚点或边缘标签。
+/// 快捷键使用此入口，避免将“打开聊天”误当作“主动展开桌宠”。
+fn show_chat_window(app: &tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     window.show().map_err(|_| AppError::State)?;
     window.set_focus().map_err(|_| AppError::State)?;
@@ -240,7 +246,8 @@ pub fn toggle_chat(app: tauri::AppHandle) -> Result<()> {
         window.hide().map_err(|_| AppError::State)?;
         crate::docking::resume_after_chat(app)
     } else {
-        show_chat(app)
+        // 快捷键只切换聊天；已收纳的桌宠与边缘标签始终保持原状态。
+        show_chat_window(&app)
     }
 }
 
