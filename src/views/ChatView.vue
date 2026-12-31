@@ -151,6 +151,30 @@ function scheduleRefresh() {
   void refresh().catch(report);
 }
 
+// 每次打开聊天只请求一次聚焦。若窗口在事件注册前已打开，首次挂载时补上请求。
+const focusRequested = ref(false);
+watch(composerRef, composer => {
+  if (composer && document.hasFocus()) focusRequested.value = true;
+});
+
+watch(
+  [focusRequested, composerRef, locked, settingsOpen, preferencesOpen, clearOpen],
+  () => {
+    if (!focusRequested.value) return;
+    // 设置和确认弹窗优先处理键盘输入，关闭后也不补执行过期的聚焦请求。
+    if (settingsOpen.value || preferencesOpen.value || clearOpen.value
+      || pendingPreferenceSection.value !== null) {
+      focusRequested.value = false;
+      return;
+    }
+    // 等待首次加载或禁用状态解除，DOM 更新后再定位光标，保留原草稿和选区。
+    if (!composerRef.value || locked.value) return;
+    focusRequested.value = false;
+    composerRef.value.focus();
+  },
+  { flush: 'post' },
+);
+
 async function registerEvents() {
   const register = async (pendingListener: Promise<UnlistenFn>) => {
     const unlisten = await pendingListener;
@@ -158,6 +182,9 @@ async function registerEvents() {
     else unlisteners.push(unlisten);
   };
   await Promise.all([
+    register(listen('focus-composer', () => {
+      focusRequested.value = true;
+    })),
     register(listen('session-changed', scheduleRefresh)),
     register(listen('preferences-changed', scheduleRefresh)),
     register(listen('attachments-changed', () => {
@@ -323,8 +350,7 @@ async function sendMessage() {
   } finally {
     pending.value = null;
     busy.value = false;
-    await nextTick();
-    composerRef.value?.focus();
+    focusRequested.value = true;
   }
 }
 

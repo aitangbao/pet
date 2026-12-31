@@ -40,9 +40,16 @@ pub fn show_chat(app: tauri::AppHandle) -> Result<()> {
     show_chat_window(&app)
 }
 
-/// 仅显示并聚焦聊天窗口，不改变桌宠的可见性、贴边锚点或边缘标签。
+/// 打开聊天时单独通知输入框，即使窗口已在前台、没有新的系统焦点事件也能继续输入。
 /// 快捷键使用此入口，避免将“打开聊天”误当作“主动展开桌宠”。
 fn show_chat_window(app: &tauri::AppHandle) -> Result<()> {
+    focus_chat_window(app)?;
+    app.emit_to("chat", "focus-composer", ())
+        .map_err(|_| AppError::State)
+}
+
+/// 只激活原生窗口，打开偏好设置时由弹窗自行管理输入焦点。
+fn focus_chat_window(app: &tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     window.show().map_err(|_| AppError::State)?;
     window.set_focus().map_err(|_| AppError::State)?;
@@ -254,7 +261,8 @@ pub fn toggle_chat(app: tauri::AppHandle) -> Result<()> {
 /// 从桌宠菜单打开聊天偏好，可直接定位快捷键或提示词区域。
 #[tauri::command]
 pub fn open_preferences(app: tauri::AppHandle, section: String) -> Result<()> {
-    show_chat(app.clone())?;
+    crate::docking::restore_pet_for_chat(app.clone())?;
+    focus_chat_window(&app)?;
     app.emit_to("chat", "open-preferences", section)
         .map_err(|_| AppError::State)?;
     Ok(())
