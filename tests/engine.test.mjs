@@ -28,5 +28,5 @@ test('可见边界忽略透明留白和低透明度阴影，完全透明时不�
   data[3] = 10;
   data[(1 * 4 + 1) * 4 + 3] = 255;
   data[(1 * 4 + 2) * 4 + 3] = 255;
-  assert.deepEqual(alphaBounds(data, 4, 2), { left: 1, right: 3 });
+  assert.deepEqual(alphaBounds(data, 4, 2), { left: 1, right: 3, top: 1, bottom: 2 });
 });

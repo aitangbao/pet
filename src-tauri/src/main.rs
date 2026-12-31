@@ -6,6 +6,7 @@ mod commands;
 mod deepseek;
 mod docking;
 mod error;
+mod external;
 mod model;
 mod shortcuts;
 mod storage;
@@ -19,6 +20,12 @@ use tauri::{
 /// 启动桌宠及独立聊天窗口；系统托盘负责隐藏聊天后的恢复和应用退出。
 fn main() {
     tauri::Builder::default()
+        // 外链统一经受限命令打开，关闭插件的自动点击代理，避免重复打开。
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
@@ -105,6 +112,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            external::open_external_url,
             commands::show_chat,
             commands::hide_chat,
             commands::select_character,

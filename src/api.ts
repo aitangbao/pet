@@ -15,6 +15,7 @@ import type {
  */
 export const api = {
   bootstrap: () => invoke<Snapshot>('bootstrap'),
+  openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   showChat: () => invoke<void>('show_chat'),
   hideChat: () => invoke<void>('hide_chat'),
   selectCharacter: (id: string) => invoke<void>('select_character', { id }),

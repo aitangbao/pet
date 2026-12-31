@@ -1,5 +1,6 @@
 <script lang="ts">
-import { computed, defineComponent, h, type VNodeChild } from 'vue';
+import { computed, defineComponent, h, onBeforeUnmount, ref, type VNodeChild } from 'vue';
+import { api, errorText } from '../api';
 import { parseMarkdown, tableText, type MarkdownNode } from '../markdown.mjs';
 import CopyButton from './CopyButton.vue';
 
@@ -8,6 +9,17 @@ export default defineComponent({
   props: { content: { type: String, required: true } },
   setup(props) {
     const tree = computed(() => parseMarkdown(props.content));
+    const linkError = ref('');
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    // 阻止 WebView 自身导航，普通点击、键盘激活与鼠标中键都交给系统默认应用。
+    function openLink(event: MouseEvent, url: string) {
+      event.preventDefault();
+      linkError.value = '';
+      void api.openExternalUrl(url).catch(error => {
+        if (!disposed) linkError.value = errorText(error);
+      });
+    }
     function render(node: MarkdownNode, index: number): VNodeChild {
       if (node.tag === '#text') return node.text ?? '';
       if (node.block === 'code') {
@@ -19,7 +31,13 @@ export default defineComponent({
           h('pre', [h('code', node.text ?? '')]),
         ]);
       }
-      const element = h(node.tag, { ...node.attrs, key: index }, node.children.map(render));
+      const linkEvents = node.tag === 'a' && node.attrs.href ? {
+        onClick: (event: MouseEvent) => openLink(event, node.attrs.href!),
+        onAuxclick: (event: MouseEvent) => {
+          if (event.button === 1) openLink(event, node.attrs.href!);
+        },
+      } : {};
+      const element = h(node.tag, { ...node.attrs, ...linkEvents, key: index }, node.children.map(render));
       if (node.block === 'table') {
         return h('section', { class: 'markdown-block', key: index }, [
           h('div', { class: 'markdown-toolbar' }, [
@@ -31,12 +49,16 @@ export default defineComponent({
       }
       return element;
     }
-    return () => h('div', { class: 'markdown-content' }, tree.value.map(render));
+    return () => h('div', { class: 'markdown-content' }, [
+      ...tree.value.map(render),
+      linkError.value ? h('p', { class: 'link-error', role: 'alert', key: 'link-error' }, linkError.value) : null,
+    ]);
   },
 });
 </script>
 
 <style scoped>
+.link-error { color: var(--danger); font-size: 12px; }
 .markdown-content { min-width: 0; overflow-wrap: anywhere; line-height: 1.7; }
 .markdown-content :deep(p) { margin: 0 0 10px; }
 .markdown-content :deep(> :last-child) { margin-bottom: 0; }

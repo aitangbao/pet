@@ -15,14 +15,21 @@ export function frameAt(manifest, state, elapsed) {
   return frames[Math.floor(Math.max(0, elapsed) / duration) % frames.length];
 }
 
-/** 只计算实际不透明像素的左右范围，避免窗口透明留白提前触发屏幕边缘收纳。 */
+/** 计算实际不透明像素的边界；用于贴边判断和头顶提示定位，忽略透明留白。 */
 export function alphaBounds(data, width, height) {
   let left = width;
   let right = -1;
+  let top = height;
+  let bottom = -1;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      if (data[(y * width + x) * 4 + 3] > 20) { left = Math.min(left, x); right = Math.max(right, x); }
+      if (data[(y * width + x) * 4 + 3] > 20) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
     }
   }
-  return right < left ? null : { left, right: right + 1 };
+  return right < left ? null : { left, right: right + 1, top, bottom: bottom + 1 };
 }

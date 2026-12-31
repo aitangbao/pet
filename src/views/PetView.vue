@@ -38,6 +38,7 @@ const menuX = ref(0);
 const menuY = ref(0);
 const paused = ref(false);
 const dockHint = ref(false);
+const dockHintPosition = ref({ top: 34, left: 120 });
 
 const selected = computed(() => {
   const current = snapshot.value;
@@ -188,7 +189,14 @@ function visibleBody() {
   const body = alphaBounds(pixels.data, canvas.width, canvas.height);
   if (!body) return null;
   const ratio = canvas.getBoundingClientRect().width / canvas.width;
-  return { left: body.left * ratio, right: body.right * ratio };
+  return {
+    left: body.left * ratio,
+    right: body.right * ratio,
+    // 提示底边位于实际头顶上方 8px，不再固定在透明窗口顶部。
+    hintTop: Math.max(34, canvas.offsetTop + body.top * ratio - 8),
+    hintLeft: Math.max(45, Math.min(window.innerWidth - 45,
+      canvas.offsetLeft + (body.left + body.right) * ratio / 2)),
+  };
 }
 
 function drawPet() {
@@ -299,6 +307,7 @@ function handlePointerMove(event: PointerEvent) {
     try {
       const body = visibleBody();
       if (!body) return;
+      dockHintPosition.value = { top: body.hintTop, left: body.hintLeft };
       token = await api.beginPetDrag();
       while (!disposed && dragging && sequence === dragSequence) {
         const ready = await api.movePetDrag(token, body.left, body.right);
@@ -413,7 +422,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pet-view">
-    <div v-if="dockHint" class="dock-hint" role="status">松开收纳</div>
+    <div
+      v-if="dockHint"
+      class="dock-hint"
+      :style="{ top: `${dockHintPosition.top}px`, left: `${dockHintPosition.left}px` }"
+      role="status"
+    >松开收纳</div>
     <canvas
       ref="canvasRef"
       class="pet-canvas"
@@ -461,15 +475,14 @@ onBeforeUnmount(() => {
 
 .dock-hint {
   position: absolute;
-  top: 2px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 5px 10px;
+  transform: translate(-50%, -100%);
+  padding: 4px 9px;
   border: 1px solid rgb(255 255 255 / 65%);
   border-radius: 12px;
   background: #237da0;
   color: white;
   font-size: 12px;
+  line-height: 16px;
   white-space: nowrap;
   pointer-events: none;
 }

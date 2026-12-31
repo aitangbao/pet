@@ -22,4 +22,4 @@ export function alphaBounds(
   data: Uint8ClampedArray,
   width: number,
   height: number,
-): { left: number; right: number } | null;
+): { left: number; right: number; top: number; bottom: number } | null;
