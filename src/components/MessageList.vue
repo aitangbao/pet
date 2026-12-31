@@ -24,10 +24,12 @@ const props = defineProps<{
   messages: Message[];
   character: Character;
   pending: PendingMessage | null;
+  editDisabled: boolean;
 }>();
 
 const emit = defineEmits<{
   suggest: [text: string];
+  edit: [message: Message];
 }>();
 
 const scrollEl = ref<HTMLElement | null>(null);
@@ -183,6 +185,11 @@ defineExpose({ scrollToBottom });
           </div>
           <div v-if="message.role === 'assistant'" class="message-actions">
             <CopyButton :text="message.content" label="复制回答" />
+          </div>
+          <div v-else class="message-actions">
+            <NButton text size="tiny" :disabled="editDisabled" @click="emit('edit', message)">
+              编辑并重发
+            </NButton>
           </div>
         </div>
       </article>

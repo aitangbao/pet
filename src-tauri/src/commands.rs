@@ -54,6 +54,9 @@ fn show_chat_window(app: &tauri::AppHandle) -> Result<()> {
 /// 只激活原生窗口，打开偏好设置时由弹窗自行管理输入焦点。
 fn focus_chat_window(app: &tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
+    if window.is_minimized().unwrap_or(false) {
+        window.unminimize().map_err(|_| AppError::State)?;
+    }
     window.show().map_err(|_| AppError::State)?;
     window.set_focus().map_err(|_| AppError::State)?;
     Ok(())
@@ -110,19 +113,34 @@ pub async fn import_character(state: State<'_, AppState>, app: tauri::AppHandle)
     Ok(true)
 }
 
-/// 一次只允许一个会话请求；网络调用不持有文件锁，成功后一次性写入用户和助手消息。
-/// 返回 true 表示已保存，false 表示主动停止；失败或停止不改动历史。
-#[tauri::command]
-pub async fn send_message(
+/// 每次发送绑定当前会话与附件快照，编辑重发额外指定原用户消息。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendInput {
     content: String,
     request_id: uuid::Uuid,
     conversation_id: uuid::Uuid,
     attachment_ids: Vec<String>,
+    edit_id: Option<uuid::Uuid>,
+}
+
+/// 一次只允许一个会话请求；网络调用不持有文件锁，成功后一次性写入用户和助手消息。
+/// 返回 true 表示已保存，false 表示主动停止；失败或停止不改动历史。
+#[tauri::command]
+pub async fn send_message(
+    input: SendInput,
     on_delta: tauri::ipc::Channel<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<bool> {
     let _guard = state.operation.try_lock().map_err(|_| AppError::Busy)?;
+    let SendInput {
+        content,
+        request_id,
+        conversation_id,
+        attachment_ids,
+        edit_id,
+    } = input;
     let attachments = state
         .attachments
         .lock()
@@ -151,6 +169,10 @@ pub async fn send_message(
         return Err(AppError::Validation(
             "当前会话已变化，请重新确认后发送。".into(),
         ));
+    }
+    // 请求和持久化全部成功前，编辑分支只存在于本轮的会话副本中。
+    if let Some(id) = edit_id {
+        session.branch_before(id, text)?;
     }
     let role_prompt = state
         .characters
@@ -227,6 +249,12 @@ pub async fn send_message(
     let _ = app.emit("attachments-changed", ());
     let _ = app.emit("session-changed", ());
     let _ = app.emit("pet-emotion", reply.emotion);
+    // 只在回复已持久化且聊天不可见时提醒，不发送正文或附件信息，不抢焦点。
+    if let Some(window) = app.get_webview_window("chat") {
+        if !window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false) {
+            let _ = app.emit("reply-ready", true);
+        }
+    }
     Ok(true)
 }
 
@@ -265,6 +293,23 @@ pub async fn switch_conversation(
     state.commit(session)?;
     let _ = app.emit("session-changed", ());
     Ok(id)
+}
+
+/// 改名和置顶与发送、删除、切换串行处理，写盘成功后再通知两个窗口。
+#[tauri::command]
+pub async fn save_conversation(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    current: uuid::Uuid,
+    title: String,
+    pinned: bool,
+) -> Result<()> {
+    let _guard = state.operation.try_lock().map_err(|_| AppError::Busy)?;
+    let mut session = state.session.lock().map_err(|_| AppError::State)?.clone();
+    session.customize(current, &title, pinned)?;
+    state.commit(session)?;
+    let _ = app.emit("session-changed", ());
+    Ok(())
 }
 
 /// 返回磁盘配置摘要；密钥只以“已配置”状态展示。

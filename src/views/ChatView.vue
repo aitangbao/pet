@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AddOutline,
+  CreateOutline,
   AttachOutline,
   BulbOutline,
   FolderOpenOutline,
@@ -16,6 +17,9 @@ import {
   NAlert,
   NButton,
   NIcon,
+  NInput,
+  NModal,
+  NSwitch,
   NSelect,
   NSpin,
   NTooltip,
@@ -37,10 +41,12 @@ import ClearHistoryModal from '../components/ClearHistoryModal.vue';
 import ComposerBox from '../components/ComposerBox.vue';
 import MessageList from '../components/MessageList.vue';
 import PreferencesModal from '../components/PreferencesModal.vue';
+import { openRelease, updates, useAutoUpdates } from '../updates';
 import { displayShortcut } from '../chat-utils.mjs';
 import type {
   AttachmentInfo,
   Character,
+  Message,
   PendingMessage,
   PreferenceSection,
   Snapshot,
@@ -51,6 +57,22 @@ const mac = /Mac/.test(navigator.platform);
 const snapshot = ref<Snapshot | null>(null);
 const attachments = ref<AttachmentInfo[]>([]);
 const draft = ref('');
+useAutoUpdates(() => snapshot.value?.preferences.autoCheckUpdates);
+
+// 历史编辑和原会话草稿分开，取消编辑或回到原会话时保留未发送的草稿。
+const editing = ref<{ id: string; text: string; hadFiles: boolean } | null>(null);
+const composerText = computed({
+  get: () => editing.value?.text ?? draft.value,
+  set: (value: string) => {
+    if (editing.value) editing.value.text = value;
+    else draft.value = value;
+  },
+});
+const conversationOpen = ref(false);
+const conversationTitle = ref('');
+const conversationPinned = ref(false);
+const conversationError = ref('');
+const conversationId = ref('');
 // 文字草稿仅在应用运行期间按会话保留。
 const drafts = new Map<string, string>();
 const activeRequest = ref('');
@@ -141,6 +163,7 @@ function refresh(): Promise<void> {
       } else {
         drafts.delete(previous);
       }
+      editing.value = null;
       draft.value = drafts.get(next.conversationId) ?? '';
       drafts.delete(next.conversationId);
     }
@@ -174,11 +197,11 @@ watch(composerRef, composer => {
 });
 
 watch(
-  [focusRequested, composerRef, locked, settingsOpen, preferencesOpen, clearOpen],
+  [focusRequested, composerRef, locked, settingsOpen, preferencesOpen, conversationOpen, clearOpen],
   () => {
     if (!focusRequested.value) return;
     // 设置和确认弹窗优先处理键盘输入，关闭后也不补执行过期的聚焦请求。
-    if (settingsOpen.value || preferencesOpen.value || clearOpen.value
+    if (settingsOpen.value || preferencesOpen.value || conversationOpen.value || clearOpen.value
       || pendingPreferenceSection.value !== null) {
       focusRequested.value = false;
       return;
@@ -335,10 +358,68 @@ async function toggleMode(field: 'webSearch' | 'deepThinking') {
   }
 }
 
+/** 保存时携带打开弹窗时的编号，防止异步刷新后写错会话。 */
+function manageConversation() {
+  const current = snapshot.value?.conversations.find(item => item.id === snapshot.value?.conversationId);
+  if (!current || locked.value) return;
+  conversationId.value = current.id;
+  conversationTitle.value = current.customTitle;
+  conversationPinned.value = current.pinned;
+  conversationError.value = '';
+  conversationOpen.value = true;
+}
+
+async function saveConversation() {
+  if (locked.value) return false;
+  switching.value = true;
+  try {
+    await api.saveConversation(conversationId.value, conversationTitle.value.trim(), conversationPinned.value);
+    await refresh();
+    conversationOpen.value = false;
+    return true;
+  } catch (failure) {
+    conversationError.value = errorText(failure);
+    return false;
+  } finally {
+    switching.value = false;
+  }
+}
+
+/** 编辑只带回用户正文；未提交附件不自动混入历史问题。 */
+function editQuestion(message: Message) {
+  if (locked.value || editing.value || message.role !== 'user') return;
+  if (attachments.value.length) {
+    report('请先发送或移除当前草稿的附件，再编辑历史问题。');
+    return;
+  }
+  editing.value = { id: message.id, text: message.content, hadFiles: !!message.attachmentNames?.length };
+  error.value = '';
+  focusRequested.value = true;
+}
+
+function cancelEdit() {
+  if (locked.value) return;
+  if (attachments.value.length) {
+    report('请先移除编辑期间添加的附件。');
+    return;
+  }
+  editing.value = null;
+  error.value = '';
+  focusRequested.value = true;
+}
+
+/** 生成期间仅展示重发所用的上下文，失败后恢复显示完整原对话。 */
+const displayedMessages = computed(() => {
+  const messages = snapshot.value?.messages ?? [];
+  if (!editing.value || !visiblePending.value) return messages;
+  const index = messages.findIndex(item => item.id === editing.value?.id);
+  return index < 0 ? messages : messages.slice(0, index);
+});
+
 /** 服务端串行切换并校验原会话编号，成功后再更新草稿。 */
 async function changeConversation(target: string | null) {
   const current = snapshot.value?.conversationId;
-  if (!current || locked.value || current === target) return;
+  if (!current || locked.value || editing.value || current === target) return;
   switching.value = true;
   error.value = '';
   try {
@@ -386,7 +467,8 @@ async function stopGeneration() {
 
 async function sendMessage() {
   if (locked.value || !snapshot.value) return;
-  const original = draft.value;
+  const original = composerText.value;
+  const editId = editing.value?.id ?? null;
   const content = original.trim();
   if (!content && !attachments.value.length) return;
   if (Array.from(content).length > 16000) {
@@ -405,12 +487,18 @@ async function sendMessage() {
       : '正在处理消息和附件…',
     baseLastMessageId: current.messages.at(-1)?.id ?? null,
   };
-  draft.value = '';
+  composerText.value = '';
   error.value = '';
   busy.value = true;
   try {
     const saved = await api.sendMessage(
-      content, current.conversationId, requestId, attachments.value.map(item => item.id),
+      {
+        content,
+        conversationId: current.conversationId,
+        requestId,
+        editId,
+        attachmentIds: attachments.value.map(item => item.id),
+      },
       part => {
         if (activeRequest.value !== requestId || !pending.value) return;
         canStop.value = true;
@@ -419,7 +507,7 @@ async function sendMessage() {
     );
     canStop.value = false;
     if (!saved) {
-      draft.value = original;
+      composerText.value = original;
       return;
     }
     try {
@@ -429,7 +517,7 @@ async function sendMessage() {
     }
   } catch (failure) {
     // 发送失败时恢复原文；附件由后端保留，并同步回界面。
-    draft.value = original;
+    composerText.value = original;
     report(failure);
     void reloadAttachments().catch(report);
   } finally {
@@ -460,7 +548,7 @@ function handleCleared() {
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
   // 捕获阶段先于 Naive UI 的弹窗 Esc 处理，弹窗打开时不能连带隐藏整个聊天窗口。
-  if (settingsOpen.value || preferencesOpen.value || clearOpen.value) return;
+  if (settingsOpen.value || preferencesOpen.value || conversationOpen.value || clearOpen.value) return;
   // 下拉菜单开着时先让 Naive UI 收起菜单；下一次 Esc 才隐藏聊天窗口。
   const popupOpen = Array.from(
     document.querySelectorAll('.n-base-select-menu, .n-dropdown-menu'),
@@ -538,12 +626,16 @@ onBeforeUnmount(() => {
           class="conversation-select"
           size="small"
           :value="snapshot.conversationId"
-          :options="snapshot.conversations.map(item => ({ value: item.id, label: item.title }))"
-          :disabled="locked"
+          :options="snapshot.conversations.map(item => ({ value: item.id, label: (item.pinned ? '📌 ' : '') + item.title }))"
+          :disabled="locked || !!editing"
           :input-props="{ 'aria-label': '切换会话' }"
           @update:value="changeConversation"
         />
-        <NButton size="small" circle secondary type="primary" :disabled="locked"
+        <NButton size="small" circle quaternary :disabled="locked"
+          title="重命名或置顶当前会话" aria-label="重命名或置顶当前会话" @click="manageConversation">
+          <template #icon><NIcon :component="CreateOutline" /></template>
+        </NButton>
+        <NButton size="small" circle secondary type="primary" :disabled="locked || !!editing"
           title="新建会话" aria-label="新建会话" @click="changeConversation(null)">
           <template #icon><NIcon :component="AddOutline" /></template>
         </NButton>
@@ -624,7 +716,7 @@ onBeforeUnmount(() => {
               size="small"
               aria-label="删除当前会话"
               title="删除当前会话"
-              :disabled="locked"
+              :disabled="locked || !!editing"
               @click="clearOpen = true"
             >
               <template #icon>
@@ -646,8 +738,16 @@ onBeforeUnmount(() => {
         {{ snapshot.shortcutWarning }}
       </NAlert>
 
+      <div v-if="snapshot.preferences.autoCheckUpdates && updates.version && updates.dismissed !== updates.version"
+        class="info-strip" role="status">
+        <span>发现新版 pet v{{ updates.version }}</span>
+        <NButton size="tiny" type="primary" secondary @click="openRelease().catch(report)">查看更新</NButton>
+        <NButton size="tiny" quaternary @click="updates.dismissed = updates.version">稍后</NButton>
+      </div>
       <MessageList
-        :messages="snapshot.messages"
+        :messages="displayedMessages"
+        :edit-disabled="locked || !!editing"
+        @edit="editQuestion"
         :character="selected"
         :pending="visiblePending"
         @suggest="useSuggestion"
@@ -711,9 +811,13 @@ onBeforeUnmount(() => {
         </NTooltip>
       </section>
 
+      <div v-if="editing && !busy" class="info-strip" role="status">
+        <span>编辑历史问题 · 发送后另存为新会话{{ editing.hadFiles ? '。原附件需重新添加。' : '' }}</span>
+        <NButton size="tiny" quaternary :disabled="locked" @click="cancelEdit">取消编辑</NButton>
+      </div>
       <ComposerBox
         ref="composerRef"
-        v-model="draft"
+        v-model="composerText"
         :attachments="attachments"
         :disabled="locked"
         :busy="busy"
@@ -743,6 +847,19 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
 
+      <NModal v-model:show="conversationOpen" preset="dialog" title="管理当前会话"
+        :show-icon="false" positive-text="保存" negative-text="取消"
+        :loading="switching" :closable="!switching" :mask-closable="!switching"
+        :close-on-esc="!switching" :negative-button-props="{ disabled: switching }"
+        @positive-click="saveConversation">
+        <NInput v-model:value="conversationTitle" :maxlength="60" :disabled="switching"
+          placeholder="会话名称，留空使用首条问题" :input-props="{ 'aria-label': '会话名称' }" />
+        <div class="pin-setting">
+          置顶此会话
+          <NSwitch v-model:value="conversationPinned" :disabled="switching" size="small" aria-label="置顶此会话" />
+        </div>
+        <NAlert v-if="conversationError" type="error">{{ conversationError }}</NAlert>
+      </NModal>
       <ApiSettingsModal v-model:show="settingsOpen" />
       <PreferencesModal
         v-model:show="preferencesOpen"
@@ -855,6 +972,21 @@ onBeforeUnmount(() => {
   line-height: 1.4;
 }
 
+.info-strip, .pin-setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.pin-setting { justify-content: space-between; margin: 14px 0; }
+.info-strip {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 6px 10px;
+  margin: 6px 14px 0;
+}
+.info-strip > span { flex: 1; }
 .conversation-select {
   flex: 1;
   min-width: 75px;

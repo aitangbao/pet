@@ -37,6 +37,10 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const snapshot = shallowRef<Snapshot | null>(null);
 const error = ref('');
 const menuOpen = ref(false);
+// 气泡仅显示完成状态，十秒后缩成提示点，重新打开聊天时清除。
+const replyReady = ref(false);
+const expandedNotice = ref(false);
+let noticeTimer: number | undefined;
 const menuRequests = createRequestGate();
 const menuX = ref(0);
 const menuY = ref(0);
@@ -466,6 +470,14 @@ async function registerEvents() {
   await Promise.all([
     register(listen('session-changed', scheduleRefresh)),
     register(listen('preferences-changed', scheduleRefresh)),
+    register(listen<boolean>('reply-ready', event => {
+      window.clearTimeout(noticeTimer);
+      replyReady.value = event.payload;
+      expandedNotice.value = event.payload;
+      if (event.payload) {
+        noticeTimer = window.setTimeout(() => { expandedNotice.value = false; }, 10000);
+      }
+    })),
     register(listen<string>('pet-emotion', event => {
       animationState = event.payload;
       stateUntil = performance.now() + 3500;
@@ -500,6 +512,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  window.clearTimeout(noticeTimer);
   startupRequests.cancel();
   dragging = false;
   dragSequence++;
@@ -526,6 +539,18 @@ onBeforeUnmount(() => {
       :style="{ top: `${dockHintPosition.top}px`, left: `${dockHintPosition.left}px` }"
       role="status"
     >松开收纳</div>
+    <button
+      v-if="replyReady && !dockHint && !menuOpen"
+      type="button"
+      class="reply-notice"
+      :class="{ compact: !expandedNotice }"
+      title="回复已完成，点击查看"
+      aria-label="回复已完成，点击查看"
+      @click="perform(() => api.showChat())"
+    >
+      <NIcon :component="ChatbubbleEllipsesOutline" :size="15" />
+      <span v-if="expandedNotice">回复好啦，点击查看</span>
+    </button>
     <canvas
       ref="canvasRef"
       class="pet-canvas"
@@ -574,6 +599,40 @@ onBeforeUnmount(() => {
   padding-top: 24px;
   user-select: none;
 }
+
+.reply-notice {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  color: white;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: 18px;
+  background: #207b9e;
+  box-shadow: 0 3px 9px rgb(10 69 95 / 20%);
+}
+
+.reply-notice::after {
+  content: '';
+  position: absolute;
+  bottom: -4px;
+  left: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: inherit;
+}
+
+.reply-notice.compact { padding: 5px; }
+.reply-notice:hover { background: #146583; }
 
 .dock-hint {
   position: absolute;

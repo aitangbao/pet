@@ -32,12 +32,13 @@ export interface ChatOptions {
 
 export interface Preferences extends ChatOptions {
   shortcut: string | null;
+  autoCheckUpdates: boolean;
   systemPrompt: string;
 }
 
 export interface Snapshot {
   conversationId: string;
-  conversations: { id: string; title: string }[];
+  conversations: { id: string; title: string; customTitle: string; pinned: boolean }[];
   characters: Character[];
   selectedId: string;
   messages: Message[];

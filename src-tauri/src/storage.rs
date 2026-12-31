@@ -225,12 +225,13 @@ mod tests {
     fn retired_shortcuts_do_not_override_chat_preferences() {
         let preferences: Preferences = serde_json::from_value(serde_json::json!({
             "shortcut": "Alt+J", "screenshotShortcut": "Alt+Shift+S",
-            "selectionShortcut": "Alt+Shift+T", "deepThinking": true
+            "selectionShortcut": "Alt+Shift+T", "deepThinking": true, "autoCheckUpdates": false
         }))
         .unwrap();
         let saved = serde_json::to_value(preferences).unwrap();
         assert_eq!(saved["shortcut"], "Alt+J");
         assert_eq!(saved["deepThinking"], true);
+        assert_eq!(saved["autoCheckUpdates"], false);
         assert!(saved.get("screenshotShortcut").is_none());
         assert!(saved.get("selectionShortcut").is_none());
     }
@@ -245,6 +246,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(preferences.shortcut.as_deref(), Some("Alt+B"));
+        assert!(preferences.auto_check_updates);
         assert!(preferences.options.web_search);
         assert!(!preferences.options.deep_thinking);
         let dir = tempfile::tempdir().unwrap();

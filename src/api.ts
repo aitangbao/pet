@@ -17,6 +17,7 @@ import type {
  */
 export const api = {
   getAppVersion: () => getVersion(),
+  checkForUpdates: () => invoke<string | null>('check_for_updates'),
   bootstrap: () => invoke<Snapshot>('bootstrap'),
   getStartupStatus: () => invoke<StartupStatus>('get_startup_status'),
   setStartupEnabled: (enabled: boolean) => invoke<StartupStatus>('set_startup_enabled', { enabled }),
@@ -26,12 +27,20 @@ export const api = {
   selectCharacter: (id: string) => invoke<void>('select_character', { id }),
   importCharacter: () => invoke<boolean>('import_character'),
   /** 每轮独立通道，正文增量不会流入其他会话。 */
-  sendMessage(content: string, conversationId: string, requestId: string, attachmentIds: string[], append: (part: string) => void) {
+  sendMessage(input: {
+    content: string;
+    conversationId: string;
+    requestId: string;
+    attachmentIds: string[];
+    editId: string | null;
+  }, append: (part: string) => void) {
     const onDelta = new Channel<string>();
     onDelta.onmessage = append;
-    return invoke<boolean>('send_message', { content, conversationId, requestId, attachmentIds, onDelta });
+    return invoke<boolean>('send_message', { input, onDelta });
   },
   stopGeneration: (requestId: string) => invoke<void>('stop_generation', { requestId }),
+  saveConversation: (current: string, title: string, pinned: boolean) =>
+    invoke<void>('save_conversation', { current, title, pinned }),
   switchConversation: (current: string, target: string | null, remove = false) =>
     invoke<string>('switch_conversation', { current, target, delete: remove }),
   pasteImage: (bytes: ArrayBuffer) => invoke<void>('paste_image', bytes),

@@ -7,12 +7,14 @@ import {
   NInput,
   NModal,
   NSelect,
+  NSwitch,
   type InputInst,
   type SelectInst,
   type SelectOption,
 } from 'naive-ui';
 import { computed, nextTick, ref, watch } from 'vue';
 import { api, errorText } from '../api';
+import { checkUpdates, openRelease, updates } from '../updates';
 import AppVersion from './AppVersion.vue';
 import { displayShortcut, shortcutFromEvent } from '../chat-utils.mjs';
 import type { PreferenceSection, Preferences } from '../types';
@@ -50,6 +52,7 @@ const shortcutOptions = computed<SelectOption[]>(() => [
 const shortcutChoice = ref('off');
 const customShortcut = ref('');
 const systemPrompt = ref('');
+const autoCheckUpdates = ref(true);
 const error = ref('');
 const saving = ref(false);
 const selectRef = ref<SelectInst | null>(null);
@@ -69,6 +72,7 @@ function hydrate() {
       ? shortcut
       : 'custom';
   customShortcut.value = shortcut && !knownShortcuts.includes(shortcut) ? shortcut : '';
+  autoCheckUpdates.value = props.preferences.autoCheckUpdates;
   systemPrompt.value = props.preferences.systemPrompt;
   error.value = '';
   saving.value = false;
@@ -97,6 +101,15 @@ function captureShortcut(event: KeyboardEvent) {
   event.stopPropagation();
   customShortcut.value = value;
   error.value = '';
+}
+
+/** 打开失败时让用户在当前设置页重试。 */
+async function viewUpdate() {
+  try {
+    await openRelease();
+  } catch (value) {
+    error.value = errorText(value);
+  }
 }
 
 function resetPrompt() {
@@ -146,6 +159,7 @@ async function save() {
     await api.savePreferences({
       ...props.preferences,
       shortcut,
+      autoCheckUpdates: autoCheckUpdates.value,
       systemPrompt: systemPrompt.value.trim(),
     });
     emit('saved');
@@ -169,7 +183,6 @@ async function save() {
     :close-on-esc="!saving"
     @after-enter="focusSection"
   >
-    <AppVersion class="settings-version" />
     <div class="modal-scroll">
       <div
         class="modal-form"
@@ -180,6 +193,19 @@ async function save() {
           :show-feedback="false"
           @submit.prevent="save"
         >
+          <div class="update-row">
+            <AppVersion />
+            <NButton size="tiny" secondary :loading="updates.checking" @click="checkUpdates()">立即检查</NButton>
+            <NButton v-if="updates.version" text type="primary" @click="viewUpdate">
+              查看 v{{ updates.version }}
+            </NButton>
+          </div>
+          <p v-if="updates.status" class="field-hint" role="status">{{ updates.status }}</p>
+          <div class="update-row">
+            <span>自动检查更新</span>
+            <NSwitch v-model:value="autoCheckUpdates" size="small" :disabled="saving" aria-label="自动检查更新" />
+          </div>
+          <p class="field-hint update-hint">启动时及每 24 小时查询 GitHub 正式版，仅提醒，不自动安装。</p>
           <NFormItem label="全局聊天快捷键">
             <NSelect
               ref="selectRef"
@@ -271,7 +297,17 @@ async function save() {
 </template>
 
 <style scoped>
-.settings-version { display: block; margin-bottom: 12px; }
+.update-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.update-row > :first-child { margin-right: auto; }
+.update-hint { margin-bottom: 14px; }
 .prompt-meta {
   display: flex;
   align-items: flex-start;

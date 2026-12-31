@@ -130,6 +130,8 @@ pub struct ChatOptions {
 pub struct Preferences {
     /// 插件格式的组合键，例如 Alt+B；None 为关闭。
     pub shortcut: Option<String>,
+    /// 是否在启动和后台运行期间主动查询 GitHub 正式版，旧配置默认开启。
+    pub auto_check_updates: bool,
     /// 对全部角色生效的自定义提示词；空白时使用当前角色默认值。
     pub system_prompt: String,
     #[serde(flatten)]
@@ -140,6 +142,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             shortcut: Some("Alt+B".into()),
+            auto_check_updates: true,
             system_prompt: String::new(),
             options: ChatOptions::default(),
         }
@@ -169,6 +172,9 @@ pub struct Session {
     /// 非当前会话只在后端保留，切换时与当前消息一起原子写入。
     #[serde(default)]
     pub archived: Vec<Conversation>,
+    /// 自定义名称与置顶状态绑定会话编号，切换会话不改变归属。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub metadata: HashMap<uuid::Uuid, ConversationMeta>,
     #[serde(default)]
     pub selected_id: String,
     #[serde(default)]
@@ -182,34 +188,114 @@ pub struct Conversation {
     messages: Vec<Message>,
 }
 
-/// 列表只传递首条问题摘要，不下发其他会话的历史或推理内容。
+/// 名称为空时动态使用首条问题的摘要。
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ConversationMeta {
+    title: String,
+    pinned: bool,
+}
+
+/// 下拉列表保留自定义名称，自动摘要与其他会话的正文分开处理。
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
     id: uuid::Uuid,
     title: String,
+    custom_title: String,
+    pinned: bool,
 }
 
 impl Session {
-    /// 当前会话排在首位，其余按最近切换顺序排列。
+    /// 稳定排序保证置顶优先，同组中保留最近使用顺序。
     pub fn summaries(&self) -> Vec<ConversationSummary> {
-        std::iter::once((self.conversation_id, &self.messages))
+        let mut list: Vec<_> = std::iter::once((self.conversation_id, &self.messages))
             .chain(self.archived.iter().map(|c| (c.id, &c.messages)))
-            .map(|(id, messages)| ConversationSummary {
-                id,
-                title: messages
-                    .first()
-                    .map(|m| {
-                        m.content
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(32)
-                            .collect()
-                    })
-                    .unwrap_or_else(|| "新对话".into()),
+            .map(|(id, messages)| {
+                let meta = self.metadata.get(&id).cloned().unwrap_or_default();
+                let title = if meta.title.is_empty() {
+                    messages
+                        .first()
+                        .map(|m| {
+                            m.content
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                                .chars()
+                                .take(32)
+                                .collect()
+                        })
+                        .unwrap_or_else(|| "新对话".into())
+                } else {
+                    meta.title.clone()
+                };
+                ConversationSummary {
+                    id,
+                    title,
+                    custom_title: meta.title,
+                    pinned: meta.pinned,
+                }
             })
-            .collect()
+            .collect();
+        list.sort_by_key(|item| !item.pinned);
+        list
+    }
+
+    /// 仅允许修改仍处于活动状态的会话，避免过期弹窗改错目标。
+    pub fn customize(
+        &mut self,
+        id: uuid::Uuid,
+        title: &str,
+        pinned: bool,
+    ) -> crate::error::Result<()> {
+        let title = title.trim();
+        if self.conversation_id != id {
+            return Err(crate::error::AppError::Validation(
+                "会话已切换，请重新打开设置。".into(),
+            ));
+        }
+        if title.chars().count() > 60 || title.chars().any(char::is_control) {
+            return Err(crate::error::AppError::Validation(
+                "会话名称最多 60 个字符，不能包含换行或控制字符。".into(),
+            ));
+        }
+        if title.is_empty() && !pinned {
+            self.metadata.remove(&id);
+        } else {
+            self.metadata.insert(
+                id,
+                ConversationMeta {
+                    title: title.into(),
+                    pinned,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// 在未提交的快照上从历史问题分出新会话。只复制该问题之前的上下文，原对话完整保留。
+    pub fn branch_before(
+        &mut self,
+        message_id: uuid::Uuid,
+        question: &str,
+    ) -> crate::error::Result<()> {
+        let index = self
+            .messages
+            .iter()
+            .position(|m| m.id == message_id && m.role == Role::User)
+            .ok_or_else(|| {
+                crate::error::AppError::Validation("原问题已不存在，请重新选择。".into())
+            })?;
+        let prefix = self.messages[..index].to_vec();
+        self.switch(None, false)?;
+        self.messages = prefix;
+        let summary = question
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(32)
+            .collect::<String>();
+        self.customize(self.conversation_id, &format!("重发 · {summary}"), false)
     }
 
     /// 空编号新建，指定编号切换；删除当前会话时回到上一段对话或全新空页。
@@ -231,7 +317,9 @@ impl Session {
                 messages: Vec::new(),
             }
         };
-        if !delete {
+        if delete {
+            self.metadata.remove(&self.conversation_id);
+        } else {
             self.archived.insert(
                 0,
                 Conversation {
@@ -249,6 +337,44 @@ impl Session {
 #[cfg(test)]
 mod conversation_tests {
     use super::*;
+    #[test]
+    fn pins_names_and_branch_are_isolated() {
+        let mut session = Session::default();
+        let original = session.conversation_id;
+        session.customize(original, "  工作  ", true).unwrap();
+        for (role, text) in [
+            (Role::User, "第一问"),
+            (Role::Assistant, "第一答"),
+            (Role::User, "第二问"),
+            (Role::Assistant, "第二答"),
+        ] {
+            session.messages.push(Message::new(role, text.into()));
+        }
+        assert!(session
+            .branch_before(session.messages[1].id, "错误")
+            .is_err());
+        session
+            .branch_before(session.messages[2].id, "修改的问题")
+            .unwrap();
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].content, "第一答");
+        assert!(session.customize(original, "错误", false).is_err());
+        let mut saved: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        let summaries = saved.summaries();
+        assert_eq!(summaries[0].title, "工作");
+        assert!(summaries[0].pinned);
+        assert_eq!(summaries[1].title, "重发 · 修改的问题");
+        saved.switch(Some(original), false).unwrap();
+        assert_eq!(saved.messages.len(), 4);
+        assert!(saved.customize(original, &"字".repeat(61), false).is_err());
+        saved.customize(original, "", false).unwrap();
+        assert_eq!(saved.summaries()[0].title, "第一问");
+        saved.customize(original, "删除", true).unwrap();
+        saved.switch(None, true).unwrap();
+        assert!(!saved.metadata.contains_key(&original));
+    }
+
     #[test]
     fn legacy_history_is_isolated_and_survives_restart() {
         let mut session: Session =

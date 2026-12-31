@@ -11,6 +11,7 @@ mod model;
 mod shortcuts;
 mod startup;
 mod storage;
+mod updates;
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -138,6 +139,10 @@ fn main() {
             }
             // 聊天窗口关闭时保留页面状态；应用只能从托盘或桌宠菜单退出。
             if window.label() == "chat" {
+                // 手动恢复最小化窗口时也要同步清除桌宠与贴边标签的提醒。
+                if matches!(event, WindowEvent::Focused(true)) {
+                    let _ = window.app_handle().emit("reply-ready", false);
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -147,6 +152,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            updates::check_for_updates,
+            commands::save_conversation,
             startup::get_startup_status,
             startup::set_startup_enabled,
             external::open_external_url,
