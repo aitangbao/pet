@@ -8,8 +8,6 @@ mod docking;
 mod error;
 mod external;
 mod model;
-#[cfg(target_os = "macos")]
-mod quick_ask;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -37,9 +35,9 @@ fn main() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, key, event| {
+                .with_handler(|app, _, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        shortcuts::dispatch(app, key);
+                        let _ = commands::toggle_chat(app.clone());
                     }
                 })
                 .build(),
@@ -165,7 +163,6 @@ fn main() {
             commands::open_preferences,
             commands::save_chat_options,
             commands::save_preferences,
-            shortcuts::set_shortcut_recording,
             commands::pending_attachments,
             commands::paste_image,
             commands::preview_image,

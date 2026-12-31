@@ -32,9 +32,6 @@ export interface ChatOptions {
 
 export interface Preferences extends ChatOptions {
   shortcut: string | null;
-  /** macOS 全局快捷提问，null 表示对应功能关闭。 */
-  screenshotShortcut: string | null;
-  selectionShortcut: string | null;
   systemPrompt: string;
 }
 

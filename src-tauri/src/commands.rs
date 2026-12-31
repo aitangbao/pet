@@ -128,7 +128,7 @@ pub async fn send_message(
         .lock()
         .map_err(|_| AppError::State)?
         .clone();
-    // 截图和拖放通过异步事件刷新。界面未确认的新增附件不能随旧草稿发送。
+    // 拖放附件通过异步事件刷新。界面未确认的新增附件不能随旧草稿发送。
     if !attachments
         .iter()
         .map(|a| &a.info.id)

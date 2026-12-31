@@ -40,7 +40,6 @@ export const api = {
   saveSettings: (input: SettingsInput) => invoke<void>('save_settings', { input }),
   openPreferences: (section: Exclude<PreferenceSection, ''>) =>
     invoke<void>('open_preferences', { section }),
-  setShortcutRecording: (recording: boolean) => invoke<void>('set_shortcut_recording', { recording }),
   savePreferences: (preferences: Preferences) =>
     invoke<void>('save_preferences', { preferences }),
   saveChatOptions: (options: ChatOptions) =>

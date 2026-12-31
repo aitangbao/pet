@@ -77,10 +77,8 @@ pub struct AppState {
     pub client: reqwest::Client,
     /// 当前轮的附件快照，不写入磁盘，成功发送后清空。
     pub attachments: Mutex<Vec<crate::attachments::Attachment>>,
-    /// 仅包含已成功注册的组合键与对应动作，保存失败时保持原映射。
-    pub registered_shortcuts: Mutex<Vec<crate::shortcuts::Binding>>,
-    /// 聊天设置正在录入组合键时，将已注册按键回传给输入框。
-    pub recording_shortcut: std::sync::atomic::AtomicBool,
+    /// 本进程实际注册成功的组合键，None 表示关闭或启动注册失败。
+    pub registered_shortcut: Mutex<Option<String>>,
     /// 启动时快捷键冲突的中文提示，不包含系统内部错误。
     pub shortcut_warning: Mutex<Option<String>>,
     /// 当前会话的屏幕边缘收纳状态，不随应用重启恢复。
@@ -128,8 +126,7 @@ impl AppState {
             cancellation: Mutex::new(None),
             operation: tokio::sync::Mutex::new(()),
             attachments: Mutex::new(Vec::new()),
-            registered_shortcuts: Mutex::new(Vec::new()),
-            recording_shortcut: std::sync::atomic::AtomicBool::new(false),
+            registered_shortcut: Mutex::new(None),
             shortcut_warning: Mutex::new(None),
             dock: Mutex::new(crate::docking::DockState::default()),
             client: reqwest::Client::builder()
@@ -222,6 +219,21 @@ fn read_optional<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 旧版偏好中已移除的快捷键应被忽略，保存时只保留仍在使用的设置。
+    #[test]
+    fn retired_shortcuts_do_not_override_chat_preferences() {
+        let preferences: Preferences = serde_json::from_value(serde_json::json!({
+            "shortcut": "Alt+J", "screenshotShortcut": "Alt+Shift+S",
+            "selectionShortcut": "Alt+Shift+T", "deepThinking": true
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(preferences).unwrap();
+        assert_eq!(saved["shortcut"], "Alt+J");
+        assert_eq!(saved["deepThinking"], true);
+        assert!(saved.get("screenshotShortcut").is_none());
+        assert!(saved.get("selectionShortcut").is_none());
+    }
 
     #[test]
     fn existing_configuration_and_preferences_remain_compatible() {

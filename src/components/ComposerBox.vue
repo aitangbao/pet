@@ -25,7 +25,6 @@ const props = defineProps<{
   disabled: boolean;
   busy: boolean;
   stopping: boolean;
-  quoted: boolean;
   choosing: boolean;
   placeholder: string;
 }>();
@@ -41,7 +40,7 @@ const emit = defineEmits<{
 
 const inputRef = ref<InputInst | null>(null);
 const canSend = computed(
-  () => props.quoted || props.modelValue.trim().length > 0 || props.attachments.length > 0,
+  () => props.modelValue.trim().length > 0 || props.attachments.length > 0,
 );
 
 // 只为待发送的图片创建预览，移除或发送后释放引用；预览失败仍可移除附件。

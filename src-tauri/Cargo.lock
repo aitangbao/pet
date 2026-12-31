@@ -2778,7 +2778,6 @@ version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "core-foundation",
  "httpmock",
  "reqwest 0.12.28",
  "rfd",

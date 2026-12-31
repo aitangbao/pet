@@ -51,9 +51,8 @@ const mac = /Mac/.test(navigator.platform);
 const snapshot = ref<Snapshot | null>(null);
 const attachments = ref<AttachmentInfo[]>([]);
 const draft = ref('');
-// 未发送的草稿和引用仅按会话保留在内存，避免选区内容提前落盘。
-const drafts = new Map<string, { text: string; quote: string }>();
-const quote = ref('');
+// 文字草稿仅在应用运行期间按会话保留。
+const drafts = new Map<string, string>();
 const activeRequest = ref('');
 const stopping = ref(false);
 const canStop = ref(false);
@@ -138,12 +137,11 @@ function refresh(): Promise<void> {
     const previous = snapshot.value?.conversationId;
     if (previous && previous !== next.conversationId) {
       if (next.conversations.some(item => item.id === previous)) {
-        drafts.set(previous, { text: draft.value, quote: quote.value });
+        drafts.set(previous, draft.value);
       } else {
         drafts.delete(previous);
       }
-      draft.value = drafts.get(next.conversationId)?.text ?? '';
-      quote.value = drafts.get(next.conversationId)?.quote ?? '';
+      draft.value = drafts.get(next.conversationId) ?? '';
       drafts.delete(next.conversationId);
     }
     snapshot.value = next;
@@ -200,19 +198,6 @@ async function registerEvents() {
     else unlisteners.push(unlisten);
   };
   await Promise.all([
-    register(listen<string>('selected-text', event => {
-      if (locked.value || settingsOpen.value || preferencesOpen.value || clearOpen.value) {
-        report('请先结束当前操作，再重新选取文字。');
-        return;
-      }
-      if (quote.value) {
-        report('请先移除或发送已有的选中文字。');
-        return;
-      }
-      error.value = '';
-      quote.value = event.payload;
-      focusRequested.value = true;
-    })),
     register(listen('focus-composer', () => {
       focusRequested.value = true;
     })),
@@ -402,19 +387,15 @@ async function stopGeneration() {
 async function sendMessage() {
   if (locked.value || !snapshot.value) return;
   const original = draft.value;
-  const selectedText = quote.value;
-  const content = selectedText
-    ? (original.trim() || '请解释以下文字。') + '\n\n选中文字：\n' + selectedText
-    : original.trim();
+  const content = original.trim();
   if (!content && !attachments.value.length) return;
   if (Array.from(content).length > 16000) {
-    report('问题和选中文字合计不能超过 16000 个字符。');
+    report('消息不能超过 16000 个字符。');
     return;
   }
   const current = snapshot.value;
   const requestId = crypto.randomUUID();
   activeRequest.value = requestId;
-  quote.value = '';
   pending.value = {
     answer: '',
     content: content || '请分析附件内容。',
@@ -439,7 +420,6 @@ async function sendMessage() {
     canStop.value = false;
     if (!saved) {
       draft.value = original;
-      quote.value = selectedText;
       return;
     }
     try {
@@ -450,7 +430,6 @@ async function sendMessage() {
   } catch (failure) {
     // 发送失败时恢复原文；附件由后端保留，并同步回界面。
     draft.value = original;
-    quote.value = selectedText;
     report(failure);
     void reloadAttachments().catch(report);
   } finally {
@@ -461,12 +440,6 @@ async function sendMessage() {
     busy.value = false;
     focusRequested.value = true;
   }
-}
-
-/** 切换选区操作时替换快捷提示，保留用户自行补充的要求。 */
-function applySelectionAction(action: string) {
-  const extra = draft.value.replace(/^请(?:翻译|解释|润色)以下文字。/, '');
-  useSuggestion('请' + action + '以下文字。' + extra);
 }
 
 function useSuggestion(text: string) {
@@ -738,18 +711,6 @@ onBeforeUnmount(() => {
         </NTooltip>
       </section>
 
-      <section v-if="quote" class="selection-card" aria-label="选中文字">
-        <div class="selection-actions">
-          <strong>选中文字</strong>
-          <NButton v-for="action in ['翻译', '解释', '润色']" :key="action"
-            size="tiny" secondary :disabled="locked"
-            @click="applySelectionAction(action)">
-            {{ action }}
-          </NButton>
-          <NButton size="tiny" quaternary :disabled="locked" @click="quote = ''">移除</NButton>
-        </div>
-        <p>{{ quote }}</p>
-      </section>
       <ComposerBox
         ref="composerRef"
         v-model="draft"
@@ -757,7 +718,6 @@ onBeforeUnmount(() => {
         :disabled="locked"
         :busy="busy"
         :stopping="stopping || !canStop"
-        :quoted="!!quote"
         @stop="stopGeneration"
         @paste-images="pasteImages"
         :choosing="choosing"
@@ -900,30 +860,6 @@ onBeforeUnmount(() => {
   min-width: 75px;
   max-width: 230px;
   margin-left: auto;
-}
-
-.selection-card {
-  margin: 6px 14px 0;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: var(--surface-muted);
-  font-size: 12px;
-}
-
-.selection-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.selection-actions strong { margin-right: auto; }
-.selection-card p {
-  margin: 6px 0 0;
-  max-height: 65px;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  color: var(--text-muted);
 }
 
 @media (max-width: 490px) {

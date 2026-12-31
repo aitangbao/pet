@@ -9,9 +9,9 @@ import {
   NSelect,
   type InputInst,
   type SelectInst,
+  type SelectOption,
 } from 'naive-ui';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { computed, nextTick, ref, watch } from 'vue';
 import { api, errorText } from '../api';
 import AppVersion from './AppVersion.vue';
 import { displayShortcut, shortcutFromEvent } from '../chat-utils.mjs';
@@ -35,56 +35,40 @@ const showModel = computed({
 });
 
 const mac = /Mac/.test(navigator.platform);
-type ShortcutName = 'shortcut' | 'screenshotShortcut' | 'selectionShortcut';
+const knownShortcuts = ['Alt+B', 'Ctrl+Shift+Space', 'CommandOrControl+Shift+J'];
+const shortcutOptions = computed<SelectOption[]>(() => [
+  { label: displayShortcut('Alt+B', mac), value: 'Alt+B' },
+  { label: displayShortcut('Ctrl+Shift+Space', mac), value: 'Ctrl+Shift+Space' },
+  {
+    label: displayShortcut('CommandOrControl+Shift+J', mac),
+    value: 'CommandOrControl+Shift+J',
+  },
+  { label: '关闭', value: 'off' },
+  { label: '自定义…', value: 'custom' },
+]);
 
-// 录入内容只保存在弹窗内，取消时不修改系统注册；非 macOS 保留原有的聊天设置。
-const presets = {
-  shortcut: ['Alt+B', 'Ctrl+Shift+Space', 'CommandOrControl+Shift+J'],
-  screenshotShortcut: ['Alt+Shift+S'],
-  selectionShortcut: ['Alt+Shift+T'],
-};
-const labels = {
-  shortcut: '打开或隐藏聊天',
-  screenshotShortcut: '截图提问',
-  selectionShortcut: '选中文字提问',
-};
-const names: ShortcutName[] = mac ? ['shortcut', 'screenshotShortcut', 'selectionShortcut'] : ['shortcut'];
-const fields = reactive(names.map(name => ({
-  name,
-  label: labels[name],
-  choice: 'off',
-  custom: '',
-  options: [
-    ...presets[name].map(value => ({ value, label: displayShortcut(value, mac) })),
-    { label: '自定义…', value: 'custom' },
-    { label: '关闭', value: 'off' },
-  ],
-})));
-type ShortcutField = typeof fields[number];
-let recording: ShortcutField | null = null;
-let unlisten: UnlistenFn | undefined;
-let disposed = false;
-const selects = ref<SelectInst[]>([]);
-
-/** 按业务字段定位已渲染的录入框，避免条件渲染改变列表序号。 */
-function focusCustom(name: ShortcutName) {
-  document.getElementById('shortcut-' + name)?.focus();
-}
+const shortcutChoice = ref('off');
+const customShortcut = ref('');
 const systemPrompt = ref('');
 const error = ref('');
 const saving = ref(false);
+const selectRef = ref<SelectInst | null>(null);
+const customInputRef = ref<InputInst | null>(null);
 const promptRef = ref<InputInst | null>(null);
 
+const isCustom = computed(() => shortcutChoice.value === 'custom');
 const promptStatus = computed(() =>
   `留空使用「${props.characterName}」的默认性格提示词；自定义内容对全部角色生效。`,
 );
 
 function hydrate() {
-  for (const field of fields) {
-    const value = props.preferences[field.name];
-    field.choice = value === null ? 'off' : presets[field.name].includes(value) ? value : 'custom';
-    field.custom = field.choice === 'custom' ? value ?? '' : '';
-  }
+  const shortcut = props.preferences.shortcut;
+  shortcutChoice.value = shortcut === null
+    ? 'off'
+    : knownShortcuts.includes(shortcut)
+      ? shortcut
+      : 'custom';
+  customShortcut.value = shortcut && !knownShortcuts.includes(shortcut) ? shortcut : '';
   systemPrompt.value = props.preferences.systemPrompt;
   error.value = '';
   saving.value = false;
@@ -94,50 +78,24 @@ watch(
   () => props.show,
   visible => {
     if (visible) hydrate();
-    else { setRecording(null); error.value = ''; }
+    else error.value = '';
   },
 );
 
-/** 只有自定义输入框获焦期间才转发系统已拦截的快捷键。 */
-function setRecording(field: ShortcutField | null) {
-  if (recording === field) return;
-  recording = field;
-  void api.setShortcutRecording(!!field).catch(value => { error.value = errorText(value); });
-}
-
-onMounted(async () => {
-  try {
-    const remove = await listen<string>('shortcut-recorded', event => {
-      if (!recording || !props.show || saving.value) return;
-      recording.custom = event.payload;
-      error.value = '';
-    });
-    if (disposed) remove();
-    else unlisten = remove;
-  } catch (value) {
-    error.value = errorText(value);
-  }
-});
-
-onBeforeUnmount(() => {
-  disposed = true;
-  setRecording(null);
-  unlisten?.();
-});
-
-function selectShortcut(field: ShortcutField, value: string) {
-  field.choice = value;
+function selectShortcut(value: string) {
+  shortcutChoice.value = value;
   error.value = '';
-  if (value === 'custom') void nextTick(() => focusCustom(field.name));
+  if (value === 'custom') {
+    void nextTick(() => customInputRef.value?.focus());
+  }
 }
 
-/** 普通组合按物理键编码录入，避免 Option 产生的特殊字符被当成按键名。 */
-function captureShortcut(field: ShortcutField, event: KeyboardEvent) {
+function captureShortcut(event: KeyboardEvent) {
   const value = shortcutFromEvent(event);
   if (!value) return;
   event.preventDefault();
   event.stopPropagation();
-  field.custom = value;
+  customShortcut.value = value;
   error.value = '';
 }
 
@@ -151,10 +109,10 @@ function focusSection() {
   void nextTick(() => {
     if (props.initialSection === 'prompt') {
       promptRef.value?.focus();
-    } else if (fields[0].choice === 'custom') {
-      focusCustom('shortcut');
+    } else if (shortcutChoice.value === 'custom') {
+      customInputRef.value?.focus();
     } else {
-      selects.value[0]?.focus();
+      selectRef.value?.focus();
     }
   });
 }
@@ -173,20 +131,23 @@ function close() {
 
 async function save() {
   if (saving.value) return;
-  const preferences = { ...props.preferences, systemPrompt: systemPrompt.value.trim() };
-  for (const field of fields) {
-    if (field.choice === 'custom' && !field.custom) {
-      error.value = '请录入「' + field.label + '」的组合键。';
-      focusCustom(field.name);
-      return;
-    }
-    preferences[field.name] = field.choice === 'off' ? null
-      : field.choice === 'custom' ? field.custom : field.choice;
+  if (shortcutChoice.value === 'custom' && !customShortcut.value) {
+    error.value = '请先点击输入框并按下新的组合键。';
+    return;
   }
+  const shortcut = shortcutChoice.value === 'off'
+    ? null
+    : shortcutChoice.value === 'custom'
+      ? customShortcut.value
+      : shortcutChoice.value;
   saving.value = true;
   error.value = '';
   try {
-    await api.savePreferences(preferences);
+    await api.savePreferences({
+      ...props.preferences,
+      shortcut,
+      systemPrompt: systemPrompt.value.trim(),
+    });
     emit('saved');
     emit('update:show', false);
   } catch (value) {
@@ -219,32 +180,36 @@ async function save() {
           :show-feedback="false"
           @submit.prevent="save"
         >
-          <NFormItem label="全局快捷键">
-            <div v-for="field in fields" :key="field.name" class="shortcut-row">
-              <span>{{ field.label }}</span>
-              <NSelect
-                ref="selects"
-                :value="field.choice"
-                :options="field.options"
-                :disabled="saving"
-                :input-props="{ 'aria-label': field.label + '快捷键' }"
-                @update:value="value => selectShortcut(field, value)"
-              />
-              <NInput
-                v-if="field.choice === 'custom'"
-                class="shortcut-input"
-                :value="field.custom ? displayShortcut(field.custom, mac) : ''"
-                :disabled="saving"
-                readonly
-                placeholder="点击后按下组合键"
-                :input-props="{ id: 'shortcut-' + field.name, 'aria-label': '录入' + field.label + '快捷键' }"
-                @focus="setRecording(field)"
-                @blur="setRecording(null)"
-                @keydown="event => captureShortcut(field, event)"
-              />
-            </div>
-            <p class="field-hint">在其他应用中也能使用。自定义组合需包含 Ctrl、Command 或 Alt/Option，保存后生效。</p>
-            <p v-if="mac" class="field-hint">截图需要屏幕录制权限，读取选中文字需要辅助功能权限。确认发送后才会提交给模型。</p>
+          <NFormItem label="全局聊天快捷键">
+            <NSelect
+              ref="selectRef"
+              :value="shortcutChoice"
+              :options="shortcutOptions"
+              :disabled="saving"
+              :input-props="{ 'aria-label': '全局聊天快捷键' }"
+              @update:value="selectShortcut"
+            />
+            <p class="field-hint">
+              在其他应用中按下即可打开或隐藏聊天。自定义组合需包含 Ctrl、Command 或 Alt/Option。
+            </p>
+          </NFormItem>
+
+          <NFormItem
+            v-if="isCustom"
+            label="自定义快捷键"
+          >
+            <NInput
+              ref="customInputRef"
+              :value="customShortcut"
+              :disabled="saving"
+              readonly
+              placeholder="例如 Alt+B"
+              :input-props="{ 'aria-label': '录入自定义快捷键' }"
+              @keydown="captureShortcut"
+            />
+            <p class="field-hint">
+              点击输入框后按下新的组合键；按 Esc 可退出当前弹窗。
+            </p>
           </NFormItem>
 
           <NFormItem label="聊天提示词">
@@ -306,17 +271,6 @@ async function save() {
 </template>
 
 <style scoped>
-.shortcut-row {
-  display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 10px;
-  width: 100%;
-  margin-bottom: 7px;
-  font-size: 12px;
-}
-
-.shortcut-input { grid-column: 2; }
 .settings-version { display: block; margin-bottom: 12px; }
 .prompt-meta {
   display: flex;
