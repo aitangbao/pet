@@ -80,6 +80,33 @@ fn main() {
             // macOS 以配件应用运行，避免桌宠占据 Dock；其他平台不调用专属 API。
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // 只在创建应用时约束初始尺寸；后续显示聊天不覆盖用户手动调整的大小。
+            if let Some(chat) = app.get_webview_window("chat") {
+                let monitor = match chat.current_monitor()? {
+                    Some(monitor) => Some(monitor),
+                    None => chat.primary_monitor()?,
+                };
+                if let Some(monitor) = monitor {
+                    let area = monitor.work_area();
+                    let inner = chat.inner_size()?;
+                    let size = initial_chat_size(
+                        inner,
+                        chat.outer_size()?,
+                        area.size,
+                        monitor.scale_factor(),
+                    );
+                    if size != inner {
+                        chat.set_size(size)?;
+                        let frame = chat.outer_size()?;
+                        chat.set_position(tauri::PhysicalPosition::new(
+                            area.position.x
+                                + (area.size.width.saturating_sub(frame.width) / 2) as i32,
+                            area.position.y
+                                + (area.size.height.saturating_sub(frame.height) / 2) as i32,
+                        ))?;
+                    }
+                }
+            }
             if let Some(pet) = app.get_webview_window("pet") {
                 if let Some(monitor) = pet.primary_monitor()? {
                     let area = monitor.work_area();
@@ -146,4 +173,78 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("pet 启动失败，请检查系统 WebView 和应用数据目录权限");
+}
+
+/// 以物理像素扣除系统标题栏和四周留白，避免初始大窗口使输入框超出工作区。
+fn initial_chat_size(
+    inner: tauri::PhysicalSize<u32>,
+    outer: tauri::PhysicalSize<u32>,
+    work_area: tauri::PhysicalSize<u32>,
+    scale: f64,
+) -> tauri::PhysicalSize<u32> {
+    let margin = ((16.0 * scale).round() as u32).saturating_mul(2);
+    let available_width = work_area
+        .width
+        .saturating_sub(margin)
+        .saturating_sub(outer.width.saturating_sub(inner.width))
+        .max(1);
+    let available_height = work_area
+        .height
+        .saturating_sub(margin)
+        .saturating_sub(outer.height.saturating_sub(inner.height))
+        .max(1);
+    tauri::PhysicalSize::new(
+        inner.width.min(available_width),
+        inner.height.min(available_height),
+    )
+}
+
+#[cfg(test)]
+mod window_size_tests {
+    use super::*;
+    use tauri::PhysicalSize as Size;
+
+    #[test]
+    fn larger_initial_window_fits_small_screens_including_title_bar() {
+        assert_eq!(
+            initial_chat_size(
+                Size::new(640, 900),
+                Size::new(640, 932),
+                Size::new(1280, 720),
+                1.0
+            ),
+            Size::new(640, 656)
+        );
+        assert_eq!(
+            initial_chat_size(
+                Size::new(640, 900),
+                Size::new(640, 932),
+                Size::new(1920, 1080),
+                1.0
+            ),
+            Size::new(640, 900)
+        );
+    }
+
+    #[test]
+    fn initial_window_uses_physical_pixels_on_retina_and_narrow_screens() {
+        assert_eq!(
+            initial_chat_size(
+                Size::new(1280, 1800),
+                Size::new(1280, 1864),
+                Size::new(2560, 1440),
+                2.0
+            ),
+            Size::new(1280, 1312)
+        );
+        assert_eq!(
+            initial_chat_size(
+                Size::new(640, 900),
+                Size::new(640, 932),
+                Size::new(500, 720),
+                1.0
+            ),
+            Size::new(468, 656)
+        );
+    }
 }

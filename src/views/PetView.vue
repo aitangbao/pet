@@ -37,6 +37,7 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const snapshot = shallowRef<Snapshot | null>(null);
 const error = ref('');
 const menuOpen = ref(false);
+const menuRequests = createRequestGate();
 const menuX = ref(0);
 const menuY = ref(0);
 const paused = ref(false);
@@ -310,21 +311,46 @@ async function toggleStartup() {
   }
 }
 
-function openMenu(x: number, y: number) {
-  // 新增启动开关后使用紧凑菜单，预留完整高度，避免透明窗口裁切菜单项。
-  menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 224));
-  menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 232));
-  menuOpen.value = true;
-  void loadStartup();
+/** 右击不一定激活透明窗口；先获得原生焦点，才能可靠接收点击桌面后的失焦事件。 */
+async function openMenu(x: number, y: number) {
+  const ticket = menuRequests.begin();
+  try {
+    await getCurrentWindow().setFocus();
+    // 等待焦点期间如果用户已点到别处，旧请求不能重新打开菜单。
+    if (disposed || !menuRequests.isCurrent(ticket)) return;
+    menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 224));
+    menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 232));
+    menuOpen.value = true;
+    void loadStartup();
+  } catch (value) {
+    if (!disposed && menuRequests.isCurrent(ticket)) {
+      closeMenu();
+      report(value);
+    }
+  }
 }
 
 function closeMenu() {
+  menuRequests.cancel();
   menuOpen.value = false;
+}
+
+/** 手动控制的下拉菜单需要接收组件的关闭请求，否则 Esc 等行为无法同步可见状态。 */
+function handleMenuVisibility(visible: boolean) {
+  if (!visible) closeMenu();
+}
+
+function handleMenuKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !menuOpen.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeMenu();
+  canvasRef.value?.focus();
 }
 
 function handleCanvasContextMenu(event: MouseEvent) {
   event.preventDefault();
-  openMenu(event.clientX, event.clientY);
+  void openMenu(event.clientX, event.clientY);
 }
 
 function handleCanvasKeydown(event: KeyboardEvent) {
@@ -336,7 +362,7 @@ function handleCanvasKeydown(event: KeyboardEvent) {
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     event.preventDefault();
     const rect = canvasRef.value?.getBoundingClientRect();
-    openMenu(rect ? rect.width / 2 : 120, rect ? rect.height / 2 : 110);
+    void openMenu(rect ? rect.width / 2 : 120, rect ? rect.height / 2 : 110);
   }
 }
 
@@ -395,7 +421,11 @@ function handlePointerEnd() {
   dockHint.value = false;
 }
 
-function handleDragBlur() { handlePointerEnd(); }
+/** 失焦时只收起本窗口菜单并结束拖动，不把焦点抢回桌宠。 */
+function handleWindowBlur() {
+  closeMenu();
+  handlePointerEnd();
+}
 
 function handleMenuSelect(key: string | number) {
   closeMenu();
@@ -441,11 +471,15 @@ async function registerEvents() {
       stateUntil = performance.now() + 3500;
     })),
     register(getCurrentWindow().onMoved(scheduleDockCheck)),
+    register(getCurrentWindow().onFocusChanged(event => {
+      if (!event.payload) handleWindowBlur();
+    })),
   ]);
 }
 
 onMounted(() => {
-  window.addEventListener('blur', handleDragBlur);
+  window.addEventListener('blur', handleWindowBlur);
+  window.addEventListener('keydown', handleMenuKeydown, true);
   const canvas = canvasRef.value;
   if (canvas) drawing = canvas.getContext('2d');
   animationTimer = window.setInterval(drawPet, 1000 / 30);
@@ -469,7 +503,9 @@ onBeforeUnmount(() => {
   startupRequests.cancel();
   dragging = false;
   dragSequence++;
-  window.removeEventListener('blur', handleDragBlur);
+  closeMenu();
+  window.removeEventListener('blur', handleWindowBlur);
+  window.removeEventListener('keydown', handleMenuKeydown, true);
   if (animationTimer !== undefined) window.clearInterval(animationTimer);
   clearTimeout(dockTimer);
   for (const unlisten of unlisteners.splice(0)) {
@@ -517,6 +553,7 @@ onBeforeUnmount(() => {
       :y="menuY"
       :options="menuOptions"
       @select="handleMenuSelect"
+      @update:show="handleMenuVisibility"
       @clickoutside="closeMenu"
     />
     <div
