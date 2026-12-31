@@ -16,13 +16,7 @@ pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时�
 
 ## 应用截图
 
-**聊天窗口**
-
-<img src="docs/screenshots/chat-window.png" alt="pet 聊天窗口，包含角色选择、聊天消息、联网搜索与深度思考开关以及文件附件入口" width="800" />
-
-**回答链接与一键复制**
-
-<img src="docs/screenshots/reply-links-and-copy.png" alt="pet 回答中的网页链接、联网搜索状态与复制回答按钮" width="800" />
+<img src="docs/screenshots/pet-desktop.png" alt="pet 聊天欢迎页与桌面上的蓝鲸 Mini 桌宠" width="1000" />
 
 ## 功能
 
