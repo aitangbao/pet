@@ -53,12 +53,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 在 Intel 主机交叉编译 ARM 包，避开 ARM 托管机器容量不足造成的排队失败。
+          # 下方测试在主机架构执行；安装包架构由 target 参数明确指定。
           - name: macOS Apple Silicon
-            os: macos-latest
+            os: macos-15-intel
             target: aarch64-apple-darwin
             bundles: app,dmg
           - name: macOS Intel
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
             bundles: app,dmg
           - name: Windows x64
