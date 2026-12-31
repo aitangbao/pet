@@ -175,7 +175,7 @@ function checkDock() {
   }
   try {
     const body = visibleBody();
-    if (body) void perform(() => api.dockPet(body.left, body.right));
+    if (body) void perform(() => api.dockPet(body.left, body.right, body.centerY));
   } catch (value) {
     report(value);
   }
@@ -192,6 +192,8 @@ function visibleBody() {
   return {
     left: body.left * ratio,
     right: body.right * ratio,
+    // 使用窗口内的实际角色中心高度，使贴边标签与桌宠在同一水平线上。
+    centerY: canvas.offsetTop + (body.top + body.bottom) * ratio / 2,
     // 提示底边位于实际头顶上方 8px，不再固定在透明窗口顶部。
     hintTop: Math.max(34, canvas.offsetTop + body.top * ratio - 8),
     hintLeft: Math.max(45, Math.min(window.innerWidth - 45,
@@ -310,7 +312,7 @@ function handlePointerMove(event: PointerEvent) {
       dockHintPosition.value = { top: body.hintTop, left: body.hintLeft };
       token = await api.beginPetDrag();
       while (!disposed && dragging && sequence === dragSequence) {
-        const ready = await api.movePetDrag(token, body.left, body.right);
+        const ready = await api.movePetDrag(token, body.left, body.right, body.centerY);
         if (!disposed && dragging && sequence === dragSequence) dockHint.value = ready;
         await new Promise(resolve => window.setTimeout(resolve, 16));
       }

@@ -67,6 +67,7 @@ pub fn move_pet_drag(
     token: String,
     body_left: f64,
     body_right: f64,
+    body_center_y: f64,
 ) -> Result<bool> {
     let state = app.state::<AppState>();
     let dock = state.dock.lock().map_err(|_| AppError::State)?;
@@ -78,7 +79,7 @@ pub fn move_pet_drag(
     let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
     pet.set_position(position).map_err(|_| AppError::State)?;
     // 提示与松手后的收纳共用几何计算，避免提示出现却不能收纳。
-    Ok(dock_candidate(&pet, body_left, body_right)?.is_some())
+    Ok(dock_candidate(&pet, body_left, body_right, body_center_y)?.is_some())
 }
 
 /// 结束匹配的拖动；过期令牌不能结束后续的新拖动。
@@ -134,6 +135,7 @@ impl DockState {
 }
 
 /// 计算左右边缘吸附与标签位置，兼容副屏的负坐标和不同 DPI。
+/// body 为窗口内角色可见左右边界及中心高度，所有位置均为物理像素。
 pub fn placement(
     x: i32,
     y: i32,
@@ -141,7 +143,7 @@ pub fn placement(
     height: i32,
     area: (i32, i32, i32, i32),
     scale: f64,
-    body: (i32, i32),
+    body: (i32, i32, i32),
 ) -> Option<(i32, i32, i32)> {
     let (left, top, screen_width, screen_height) = area;
     let right = left + screen_width;
@@ -158,8 +160,8 @@ pub fn placement(
     let tab_width = (14.0 * scale) as i32;
     let tab_height = (40.0 * scale) as i32;
     let tab_x = if left_side { left } else { right - tab_width };
-    let pet_y = y.clamp(top, (top + screen_height - height).max(top));
-    let tab_y = (pet_y + height / 2 - tab_height / 2)
+    // 只限制标签在工作区内；垂直中心取角色可见区域，不用透明窗口的中心。
+    let tab_y = (y + body.2.clamp(0, height) - tab_height / 2)
         .clamp(top, (top + screen_height - tab_height).max(top));
     Some((pet_x, tab_x, tab_y))
 }
@@ -169,6 +171,7 @@ fn dock_candidate(
     pet: &tauri::WebviewWindow,
     body_left: f64,
     body_right: f64,
+    body_center_y: f64,
 ) -> Result<Option<DockAnchor>> {
     let Some(monitor) = pet.current_monitor().map_err(|_| AppError::State)? else {
         return Ok(None);
@@ -181,6 +184,9 @@ fn dock_candidate(
         || body_left < 0.0
         || body_right <= body_left
         || body_right > size.width as f64 / scale + 1.0
+        || !body_center_y.is_finite()
+        || body_center_y < 0.0
+        || body_center_y > size.height as f64 / scale + 1.0
     {
         return Err(AppError::Validation("角色可见范围无效。".into()));
     }
@@ -200,14 +206,13 @@ fn dock_candidate(
         (
             (body_left * scale).round() as i32,
             (body_right * scale).round() as i32,
+            (body_center_y * scale).round() as i32,
         ),
     ) else {
         return Ok(None);
     };
-    let restore_y = position.y.clamp(
-        area.position.y,
-        (area.position.y + area.size.height as i32 - size.height as i32).max(area.position.y),
-    );
+    // 收纳和展开只改变水平位置，透明留白越界不应使桌宠上下跳动。
+    let restore_y = position.y;
     Ok(Some(DockAnchor {
         pet: tauri::PhysicalPosition::new(pet_x, restore_y),
         edge: tauri::PhysicalPosition::new(tab_x, tab_y),
@@ -216,7 +221,12 @@ fn dock_candidate(
 
 /// 仅在拖动后的空闲检测调用；贴边时显示独立窄标签并隐藏宠物，聊天窗口状态不变。
 #[tauri::command]
-pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Result<bool> {
+pub fn dock_pet(
+    app: tauri::AppHandle,
+    body_left: f64,
+    body_right: f64,
+    body_center_y: f64,
+) -> Result<bool> {
     let state = app.state::<AppState>();
     let mut dock = state.dock.lock().map_err(|_| AppError::State)?;
     if dock.drag.is_some()
@@ -228,7 +238,7 @@ pub fn dock_pet(app: tauri::AppHandle, body_left: f64, body_right: f64) -> Resul
         return Ok(false);
     }
     let pet = app.get_webview_window("pet").ok_or(AppError::State)?;
-    let Some(anchor) = dock_candidate(&pet, body_left, body_right)? else {
+    let Some(anchor) = dock_candidate(&pet, body_left, body_right, body_center_y)? else {
         return Ok(false);
     };
     let edge = app.get_webview_window("edge").ok_or(AppError::State)?;
@@ -322,23 +332,62 @@ mod tests {
 
     #[test]
     fn transparent_window_padding_does_not_trigger_docking() {
-        assert!(placement(1660, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_none());
-        assert!(placement(1760, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_some());
-        assert!(placement(-60, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_none());
-        assert!(placement(-70, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153)).is_some());
+        assert!(placement(1660, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).is_none());
+        assert!(placement(1760, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).is_some());
+        assert!(placement(-60, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).is_none());
+        assert!(placement(-70, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).is_some());
     }
 
     #[test]
     fn edge_detection_handles_negative_coordinates_and_scale() {
-        assert!(placement(100, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240)).is_none());
+        assert!(placement(100, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240, 130)).is_none());
         assert_eq!(
-            placement(1690, 900, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240)),
-            Some((1680, 1906, 930))
+            placement(1690, 900, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240, 130)),
+            Some((1680, 1906, 1010))
         );
         assert_eq!(
-            placement(-1930, -100, 480, 520, (-1920, 0, 1920, 2160), 2.0, (0, 480)),
-            Some((-1920, -1920, 220))
+            placement(
+                -1930,
+                -100,
+                480,
+                520,
+                (-1920, 0, 1920, 2160),
+                2.0,
+                (0, 480, 260)
+            ),
+            Some((-1920, -1920, 120))
         );
+    }
+
+    #[test]
+    fn edge_tab_preserves_visible_pet_height_on_both_sides() {
+        // 角色中心在窗口内 190px，透明窗口中心为 130px，不能混用。
+        for x in [-70, 1760] {
+            let (_, _, tab_y) =
+                placement(x, 320, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).unwrap();
+            assert_eq!(tab_y + 20, 320 + 190);
+        }
+        // 高 DPI 副屏有负坐标，中心仍按同一套物理坐标对齐。
+        let (_, _, tab_y) = placement(
+            -2060,
+            400,
+            480,
+            520,
+            (-1920, 0, 1920, 2160),
+            2.0,
+            (174, 306, 380),
+        )
+        .unwrap();
+        assert_eq!(tab_y + 40, 400 + 380);
+    }
+
+    #[test]
+    fn edge_tab_only_clamps_when_it_would_leave_the_work_area() {
+        let area = (0, 25, 1920, 1055);
+        for (y, expected) in [(-200, 25), (1000, 1040)] {
+            let (_, _, tab_y) = placement(1760, y, 240, 260, area, 1.0, (87, 153, 190)).unwrap();
+            assert_eq!(tab_y, expected);
+        }
     }
 
     fn anchor() -> DockAnchor {

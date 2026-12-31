@@ -35,11 +35,11 @@ export const api = {
   removeAttachment: (id: string) => invoke<void>('remove_attachment', { id }),
   quitApp: () => invoke<void>('quit_app'),
   beginPetDrag: () => invoke<string>('begin_pet_drag'),
-  movePetDrag: (token: string, bodyLeft: number, bodyRight: number) =>
-    invoke<boolean>('move_pet_drag', { token, bodyLeft, bodyRight }),
+  movePetDrag: (token: string, bodyLeft: number, bodyRight: number, bodyCenterY: number) =>
+    invoke<boolean>('move_pet_drag', { token, bodyLeft, bodyRight, bodyCenterY }),
   endPetDrag: (token: string) => invoke<void>('end_pet_drag', { token }),
-  dockPet: (bodyLeft: number, bodyRight: number) =>
-    invoke<void>('dock_pet', { bodyLeft, bodyRight }),
+  dockPet: (bodyLeft: number, bodyRight: number, bodyCenterY: number) =>
+    invoke<boolean>('dock_pet', { bodyLeft, bodyRight, bodyCenterY }),
   restorePet: () => invoke<void>('restore_pet'),
 };
 
