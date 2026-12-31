@@ -8,6 +8,8 @@ mod docking;
 mod error;
 mod external;
 mod model;
+#[cfg(target_os = "macos")]
+mod quick_ask;
 mod shortcuts;
 mod startup;
 mod storage;
@@ -35,8 +37,12 @@ fn main() {
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
+                .with_handler(|app, _key, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        #[cfg(target_os = "macos")]
+                        if quick_ask::dispatch(app, _key) {
+                            return;
+                        }
                         let _ = commands::toggle_chat(app.clone());
                     }
                 })
@@ -48,6 +54,8 @@ fn main() {
             app.manage(state);
             startup::initialize(app.handle())?;
             shortcuts::initialize(app.handle())?;
+            #[cfg(target_os = "macos")]
+            quick_ask::register(app.handle(), &app.state::<storage::AppState>())?;
             let chat = MenuItem::with_id(app, "chat", "打开聊天", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 pet", true, None::<&str>)?;
@@ -155,7 +163,8 @@ fn main() {
             commands::select_character,
             commands::import_character,
             commands::send_message,
-            commands::clear_history,
+            commands::switch_conversation,
+            commands::stop_generation,
             commands::get_settings,
             commands::save_settings,
             commands::quit_app,
@@ -163,6 +172,8 @@ fn main() {
             commands::save_chat_options,
             commands::save_preferences,
             commands::pending_attachments,
+            commands::paste_image,
+            commands::preview_image,
             commands::pick_attachments,
             commands::remove_attachment,
             docking::begin_pet_drag,

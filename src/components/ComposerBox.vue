@@ -3,16 +3,19 @@ import {
   ArrowUpOutline,
   AttachOutline,
   DocumentAttachOutline,
+  StopCircleOutline,
 } from '@vicons/ionicons5';
 import {
   NButton,
   NIcon,
   NInput,
+  NImage,
   NTag,
   NTooltip,
   type InputInst,
 } from 'naive-ui';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { api } from '../api';
 import { fileSize, composerEnterAction } from '../chat-utils.mjs';
 import type { AttachmentInfo } from '../types';
 
@@ -21,6 +24,8 @@ const props = defineProps<{
   attachments: AttachmentInfo[];
   disabled: boolean;
   busy: boolean;
+  stopping: boolean;
+  quoted: boolean;
   choosing: boolean;
   placeholder: string;
 }>();
@@ -28,14 +33,39 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string];
   send: [];
+  stop: [];
+  pasteImages: [files: File[]];
   attach: [];
   remove: [attachment: AttachmentInfo];
 }>();
 
 const inputRef = ref<InputInst | null>(null);
 const canSend = computed(
-  () => props.modelValue.trim().length > 0 || props.attachments.length > 0,
+  () => props.quoted || props.modelValue.trim().length > 0 || props.attachments.length > 0,
 );
+
+// 只为待发送的图片创建预览，移除或发送后释放引用；预览失败仍可移除附件。
+const previews = ref<Record<string, string>>({});
+watch(() => props.attachments, async (items, _, onCleanup) => {
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  const images = items.filter(item => item.kind === 'image');
+  const current = previews.value;
+  previews.value = {};
+  for (const { id } of images) {
+    const url = current[id] || await api.previewImage(id).catch(() => '');
+    if (stale) return;
+    if (url) previews.value[id] = url;
+  }
+}, { immediate: true });
+
+/** 只拦截图片文件，普通文本粘贴保持输入框的默认行为。 */
+function handlePaste(event: ClipboardEvent) {
+  const images = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
+  if (!images.length || props.disabled) return;
+  event.preventDefault();
+  emit('pasteImages', images);
+}
 
 // 在输入框外层跟踪组词状态，失焦时清理，避免切换窗口后无法发送。
 const composing = ref(false);
@@ -83,6 +113,8 @@ defineExpose({ focus });
             :size="14"
           />
         </template>
+        <NImage v-if="previews[attachment.id]" :src="previews[attachment.id]"
+          :alt="attachment.name" width="28" height="28" object-fit="cover" />
         <span
           class="attachment-name"
           :title="attachment.name"
@@ -98,6 +130,7 @@ defineExpose({ focus });
       class="input-row"
       @compositionstart.capture="composing = true"
       @compositionend.capture="composing = false"
+      @paste.capture="handlePaste"
       @focusout="composing = false"
     >
       <NTooltip>
@@ -146,21 +179,25 @@ defineExpose({ focus });
         >·</span>
         <span class="hint-newline"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
       </span>
+      <NButton v-if="busy" size="small" round secondary type="error"
+        :loading="stopping" @click="emit('stop')">
+        <template #icon><NIcon :component="StopCircleOutline" /></template>
+        停止生成
+      </NButton>
       <NButton
+        v-else
         type="primary"
         size="small"
         round
-        :loading="busy"
         :disabled="disabled || !canSend"
         @click="emit('send')"
       >
         <template #icon>
           <NIcon
-            v-if="!busy"
             :component="ArrowUpOutline"
           />
         </template>
-        {{ busy ? '等待回复…' : '发送' }}
+        发送
       </NButton>
     </div>
   </section>

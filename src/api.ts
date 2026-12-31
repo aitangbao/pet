@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
   AttachmentInfo,
@@ -25,8 +25,17 @@ export const api = {
   hideChat: () => invoke<void>('hide_chat'),
   selectCharacter: (id: string) => invoke<void>('select_character', { id }),
   importCharacter: () => invoke<boolean>('import_character'),
-  sendMessage: (content: string) => invoke<void>('send_message', { content }),
-  clearHistory: () => invoke<void>('clear_history'),
+  /** 每轮独立通道，正文增量不会流入其他会话。 */
+  sendMessage(content: string, conversationId: string, requestId: string, attachmentIds: string[], append: (part: string) => void) {
+    const onDelta = new Channel<string>();
+    onDelta.onmessage = append;
+    return invoke<boolean>('send_message', { content, conversationId, requestId, attachmentIds, onDelta });
+  },
+  stopGeneration: (requestId: string) => invoke<void>('stop_generation', { requestId }),
+  switchConversation: (current: string, target: string | null, remove = false) =>
+    invoke<string>('switch_conversation', { current, target, delete: remove }),
+  pasteImage: (bytes: ArrayBuffer) => invoke<void>('paste_image', bytes),
+  previewImage: (id: string) => invoke<string>('preview_image', { id }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (input: SettingsInput) => invoke<void>('save_settings', { input }),
   openPreferences: (section: Exclude<PreferenceSection, ''>) =>

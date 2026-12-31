@@ -71,6 +71,8 @@ pub struct AppState {
     _instance_lock: fs::File,
     pub session: Mutex<Session>,
     pub characters: Mutex<Vec<Character>>,
+    /// 独立于发送锁的取消通道，旧请求的停止指令不能影响下一轮。
+    pub cancellation: Mutex<Option<(uuid::Uuid, tokio::sync::oneshot::Sender<()>)>>,
     pub operation: tokio::sync::Mutex<()>,
     pub client: reqwest::Client,
     /// 当前轮的附件快照，不写入磁盘，成功发送后清空。
@@ -121,6 +123,7 @@ impl AppState {
             _instance_lock: instance_lock,
             session: Mutex::new(session),
             characters: Mutex::new(characters),
+            cancellation: Mutex::new(None),
             operation: tokio::sync::Mutex::new(()),
             attachments: Mutex::new(Vec::new()),
             registered_shortcut: Mutex::new(None),
@@ -133,6 +136,17 @@ impl AppState {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
         })
+    }
+
+    /// 取消与发送锁独立，重复点击或过期编号均不影响后续请求。
+    pub fn stop_request(&self, id: uuid::Uuid) -> Result<()> {
+        let mut active = self.cancellation.lock().map_err(|_| AppError::State)?;
+        if active.as_ref().is_some_and(|(current, _)| *current == id) {
+            if let Some((_, cancel)) = active.take() {
+                let _ = cancel.send(());
+            }
+        }
+        Ok(())
     }
 
     /// 只在磁盘写入成功后替换内存，避免界面显示已保存但重启后记录丢失。
@@ -228,6 +242,24 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_only_stops_the_matching_request_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(dir.path().to_path_buf()).unwrap();
+        let _guard = state.operation.try_lock().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let (cancel, mut stopped) = tokio::sync::oneshot::channel();
+        *state.cancellation.lock().unwrap() = Some((id, cancel));
+        state.stop_request(uuid::Uuid::new_v4()).unwrap();
+        assert_eq!(
+            stopped.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        state.stop_request(id).unwrap();
+        state.stop_request(id).unwrap();
+        assert!(stopped.try_recv().is_ok());
+    }
+
+    #[test]
     fn session_commit_is_atomic_and_operations_are_exclusive() {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::open(dir.path().to_path_buf()).unwrap();
@@ -238,7 +270,7 @@ mod tests {
         assert!(state.operation.try_lock().is_ok());
         let session = Session {
             selected_id: "blue-bubble".into(),
-            messages: vec![],
+            ..Session::default()
         };
         state.commit(session).unwrap();
         assert_eq!(state.session.lock().unwrap().selected_id, "blue-bubble");
@@ -248,7 +280,7 @@ mod tests {
         assert!(state
             .commit(Session {
                 selected_id: "blue-whale-mini".into(),
-                messages: vec![]
+                ..Session::default()
             })
             .is_err());
         assert_eq!(state.session.lock().unwrap().selected_id, "blue-bubble");

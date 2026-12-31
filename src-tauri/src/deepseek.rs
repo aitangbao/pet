@@ -41,7 +41,7 @@ struct Completion {
 struct Choice {
     message: ApiMessage,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct ApiMessage {
     content: Option<String>,
     reasoning_content: Option<String>,
@@ -70,6 +70,7 @@ pub async fn reply(
     history: &[Message],
     options: &ChatOptions,
     attachments: &[crate::attachments::Attachment],
+    mut publish: impl FnMut(&str),
 ) -> Result<Reply> {
     if config.api_key.trim().is_empty() {
         return Err(AppError::Validation(
@@ -104,30 +105,8 @@ pub async fn reply(
             }
             return Err(AppError::Http(status.as_u16()));
         }
-        // 不信任服务端 Content-Length，分块累计并在超过上限时立即终止读取。
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-                return Err(AppError::Validation(
-                    "API 回复体积过大，请缩短问题。".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| AppError::Validation("DeepSeek 返回格式异常，请稍后再试。".into()))?;
-        if value.get("error").is_some_and(|error| !error.is_null()) {
-            return Err(AppError::Validation(
-                "DeepSeek 未能完成本次请求，请检查模型配置后重试。".into(),
-            ));
-        }
-        let result: Completion = serde_json::from_value(value)
-            .map_err(|_| AppError::Validation("DeepSeek 返回格式异常，请稍后再试。".into()))?;
-        let message = &result
-            .choices
-            .first()
-            .ok_or_else(|| AppError::Validation("DeepSeek 没有返回回复。".into()))?
-            .message;
+        let message = read_completion(&mut response, &mut publish).await?;
+        let message = &message;
         let raw = message.content.as_deref().unwrap_or("").trim();
         if raw.is_empty() {
             return Err(AppError::Validation(
@@ -146,7 +125,149 @@ pub async fn reply(
     Err(AppError::State)
 }
 
-/// 构造每轮请求：联网/思考/附件使用正文输出，避免不受支持的 JSON response_format。
+/// 流式请求只向界面增量传递回答正文，推理与工具记录仅在后端拼接。
+#[derive(Default)]
+struct Stream {
+    message: ApiMessage,
+    finished: bool,
+    sent: usize,
+}
+
+fn invalid_stream() -> AppError {
+    AppError::Validation("回复格式异常或连接提前中断，请重试。".into())
+}
+
+/// 表情指令只识别独立首行，避免模型生成的 Markdown 链接被截断。
+fn emotion_line(raw: &str) -> Option<(&str, &str)> {
+    let (line, text) = raw.split_once('\n')?;
+    let emotion = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+    matches!(
+        emotion,
+        "idle" | "talking" | "happy" | "confused" | "sleepy"
+    )
+    .then_some((emotion, text))
+}
+
+impl Stream {
+    /// 只在完整 SSE 行到达后解码 UTF-8。忽略心跳和用量帧，断流不提交半条消息。
+    fn line(&mut self, line: &[u8], publish: &mut impl FnMut(&str)) -> Result<bool> {
+        let line = std::str::from_utf8(line)
+            .map_err(|_| invalid_stream())?
+            .trim();
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            return Ok(false);
+        };
+        if data == "[DONE]" {
+            self.finished = true;
+            return Ok(true);
+        }
+        let frame: Value = serde_json::from_str(data).map_err(|_| invalid_stream())?;
+        if !frame["error"].is_null() {
+            return Err(invalid_stream());
+        }
+        let choice = &frame["choices"][0];
+        if choice.is_null() {
+            return Ok(false);
+        }
+        self.finished |= choice["finish_reason"].is_string();
+        let mut delta: ApiMessage =
+            serde_json::from_value(choice["delta"].clone()).map_err(|_| invalid_stream())?;
+        if let Some(reason) = delta.reasoning_content {
+            self.message
+                .reasoning_content
+                .get_or_insert_default()
+                .push_str(&reason);
+        }
+        if let Some(notes) = delta.annotations {
+            self.message
+                .annotations
+                .get_or_insert_default()
+                .extend(notes);
+        }
+        if let Some(calls) = delta
+            .server_tool_calls
+            .as_mut()
+            .and_then(Value::as_array_mut)
+        {
+            self.message
+                .server_tool_calls
+                .get_or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or_else(invalid_stream)?
+                .append(calls);
+        }
+        if let Some(part) = delta.content {
+            let raw = self.message.content.get_or_insert_default();
+            raw.push_str(&part);
+            if self.sent == 0 {
+                if raw.starts_with('[') && raw.len() < 32 && !raw.contains('\n') {
+                    return Ok(false);
+                }
+                if let Some((_, text)) = emotion_line(raw) {
+                    self.sent = raw.len() - text.len();
+                }
+            }
+            if self.sent < raw.len() {
+                publish(&raw[self.sent..]);
+                self.sent = raw.len();
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// 兼容返回普通 JSON 的代理；SSE 帧和 JSON 均按实际读取量限制体积。
+async fn read_completion(
+    response: &mut reqwest::Response,
+    publish: &mut impl FnMut(&str),
+) -> Result<ApiMessage> {
+    let mut bytes = Vec::new();
+    let mut start = 0;
+    let mut stream = Stream::default();
+    let mut json_body = None;
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err(AppError::Validation(
+                "API 回复体积过大，请缩短问题。".into(),
+            ));
+        }
+        let offset = bytes.len();
+        bytes.extend_from_slice(&chunk);
+        if json_body.is_none() {
+            json_body = chunk
+                .iter()
+                .find(|b| !b.is_ascii_whitespace())
+                .map(|b| *b == b'{');
+        }
+        if json_body != Some(false) {
+            continue;
+        }
+        for end in offset..bytes.len() {
+            if bytes[end] == b'\n' {
+                if stream.line(&bytes[start..end], publish)? {
+                    return Ok(stream.message);
+                }
+                start = end + 1;
+            }
+        }
+    }
+    if json_body == Some(true) {
+        let result: Completion = serde_json::from_slice(&bytes).map_err(|_| invalid_stream())?;
+        return result
+            .choices
+            .into_iter()
+            .next()
+            .map(|c| c.message)
+            .ok_or_else(invalid_stream);
+    }
+    stream.line(&bytes[start..], publish)?;
+    if !stream.finished {
+        return Err(invalid_stream());
+    }
+    Ok(stream.message)
+}
+
+/// 所有模式使用流式正文，保持原有联网、思考和附件能力。
 fn payload(
     config: &Config,
     persona: &str,
@@ -155,12 +276,7 @@ fn payload(
     parts: Vec<Value>,
 ) -> Value {
     let enhanced = options.web_search || !parts.is_empty();
-    let structured = !options.web_search && !options.deep_thinking && parts.is_empty();
-    let format_rule = if structured {
-        "只返回 JSON 对象，例如 {\"reply\":\"你好！\",\"emotion\":\"happy\"}，emotion 仅可为 idle、talking、happy、confused、sleepy。"
-    } else {
-        "直接输出最终回答正文，不使用 JSON 包装。"
-    };
+    let format_rule = "直接输出最终回答正文，不使用 JSON 包装。首行单独给出桌宠表情 [idle]、[talking]、[happy]、[confused] 或 [sleepy]，第二行开始回答。";
     let mut prompt = format!(
         "{}\n当前本机时间为 {}。\n{}",
         persona,
@@ -201,9 +317,7 @@ fn payload(
         &config.model
     };
     let mut body = json!({"model":model, "messages":messages, "thinking":{"type": if options.deep_thinking { "enabled" } else { "disabled" }}, "max_tokens":if options.deep_thinking { 8192 } else { 4096 }});
-    if structured {
-        body["response_format"] = json!({"type":"json_object"});
-    }
+    body["stream"] = json!(true);
     if options.web_search {
         body["tools"] = json!([{"type":"deepseek_web_search"}, {"type":"deepseek_read_url"}]);
     }
@@ -272,6 +386,16 @@ fn sources(message: &ApiMessage) -> Vec<Source> {
 /// 容忍 Markdown 围栏及普通文本回复，未知表情退回 talking，空正文仍视为失败。
 fn decode_reply(raw: &str) -> Result<Reply> {
     let raw = raw.trim();
+    if let Some((emotion, text)) = emotion_line(raw) {
+        if text.trim().is_empty() {
+            return Err(invalid_stream());
+        }
+        return Ok(Reply {
+            reply: text.trim().into(),
+            emotion: emotion.into(),
+            ..Reply::default()
+        });
+    }
     let structured = serde_json::from_str::<Reply>(raw).ok().or_else(|| {
         let start = raw.find('{')?;
         let end = raw.rfind('}')?;
@@ -319,10 +443,8 @@ mod tests {
                     body["thinking"]["type"],
                     if deep_thinking { "enabled" } else { "disabled" }
                 );
-                assert_eq!(
-                    body.get("response_format").is_some(),
-                    !web_search && !deep_thinking
-                );
+                assert_eq!(body["stream"], true);
+                assert!(body.get("response_format").is_none());
                 assert_eq!(
                     body["messages"][2].get("reasoning_content").is_some(),
                     web_search && deep_thinking
@@ -420,6 +542,7 @@ mod tests {
             &history,
             &ChatOptions::default(),
             &[],
+            |_| {},
         )
         .await
         .unwrap_err();
@@ -433,7 +556,7 @@ mod tests {
         let mock = server.mock_async(|when, then| {
             when.method("POST").path("/chat/completions")
                 .header("authorization", "Bearer fake-test-key")
-                .body_includes("json_object");
+                .body_includes(r#""stream":true"#);
             then.status(200).json_body(json!({"choices":[{"message":{"content":"{\"reply\":\"收到\",\"emotion\":\"happy\"}"}}]}));
         }).await;
         let client = reqwest::Client::new();
@@ -453,7 +576,8 @@ mod tests {
                 "角色提示词",
                 &history,
                 &ChatOptions::default(),
-                &[]
+                &[],
+                |_| {}
             )
             .await
             .unwrap()
@@ -471,13 +595,57 @@ mod tests {
             base_url: format!("{}/error", server.base_url()),
             ..config
         };
-        assert!(
-            !reply(&client, &config, "", &history, &ChatOptions::default(), &[])
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("private")
-        );
+        assert!(!reply(
+            &client,
+            &config,
+            "",
+            &history,
+            &ChatOptions::default(),
+            &[],
+            |_| {}
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("private"));
         error.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn stream_hides_reasoning_and_rejects_incomplete_answers() {
+        let server = httpmock::MockServer::start_async().await;
+        let body = [
+            ": ping",
+            r#"data: {"choices":[{"delta":{"reasoning_content":"private"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"[hap"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"py]\n你"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"好"}}]}"#,
+        ]
+        .join("\r\n\r\n");
+        for complete in [true, false] {
+            let path = format!("/{complete}");
+            server
+                .mock_async(|when, then| {
+                    when.path(path.clone());
+                    then.body(format!(
+                        "{body}\n\n{}",
+                        if complete { "data: [DONE]" } else { "" }
+                    ));
+                })
+                .await;
+            let mut response = reqwest::get(format!("{}{path}", server.base_url()))
+                .await
+                .unwrap();
+            let mut parts = Vec::new();
+            let result = read_completion(&mut response, &mut |s| parts.push(s.to_owned())).await;
+            assert_eq!(parts, ["你", "好"]);
+            assert_eq!(result.is_ok(), complete);
+            if let Ok(msg) = result {
+                assert_eq!(
+                    decode_reply(&msg.content.unwrap()).unwrap().emotion,
+                    "happy"
+                );
+            }
+        }
     }
 }

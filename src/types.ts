@@ -36,6 +36,8 @@ export interface Preferences extends ChatOptions {
 }
 
 export interface Snapshot {
+  conversationId: string;
+  conversations: { id: string; title: string }[];
   characters: Character[];
   selectedId: string;
   messages: Message[];
@@ -72,6 +74,7 @@ export type PreferenceSection = 'shortcut' | 'prompt' | '';
 export interface PendingMessage {
   content: string;
   attachmentNames: string[];
+  answer: string;
   waitingText: string;
   baseLastMessageId: string | null;
 }

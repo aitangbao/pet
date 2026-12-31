@@ -2,6 +2,7 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  AddOutline,
   AttachOutline,
   BulbOutline,
   FolderOpenOutline,
@@ -50,6 +51,12 @@ const mac = /Mac/.test(navigator.platform);
 const snapshot = ref<Snapshot | null>(null);
 const attachments = ref<AttachmentInfo[]>([]);
 const draft = ref('');
+// 未发送的草稿和引用仅按会话保留在内存，避免选区内容提前落盘。
+const drafts = new Map<string, { text: string; quote: string }>();
+const quote = ref('');
+const activeRequest = ref('');
+const stopping = ref(false);
+const canStop = ref(false);
 const busy = ref(false);
 const choosing = ref(false);
 const importing = ref(false);
@@ -128,6 +135,17 @@ function refresh(): Promise<void> {
     if (disposed) return;
     const next = await api.bootstrap();
     if (disposed) return;
+    const previous = snapshot.value?.conversationId;
+    if (previous && previous !== next.conversationId) {
+      if (next.conversations.some(item => item.id === previous)) {
+        drafts.set(previous, { text: draft.value, quote: quote.value });
+      } else {
+        drafts.delete(previous);
+      }
+      draft.value = drafts.get(next.conversationId)?.text ?? '';
+      quote.value = drafts.get(next.conversationId)?.quote ?? '';
+      drafts.delete(next.conversationId);
+    }
     snapshot.value = next;
     loadError.value = '';
   };
@@ -182,6 +200,19 @@ async function registerEvents() {
     else unlisteners.push(unlisten);
   };
   await Promise.all([
+    register(listen<string>('selected-text', event => {
+      if (locked.value || settingsOpen.value || preferencesOpen.value || clearOpen.value) {
+        report('请先结束当前操作，再重新选取文字。');
+        return;
+      }
+      if (quote.value) {
+        report('请先移除或发送已有的选中文字。');
+        return;
+      }
+      error.value = '';
+      quote.value = event.payload;
+      focusRequested.value = true;
+    })),
     register(listen('focus-composer', () => {
       focusRequested.value = true;
     })),
@@ -319,12 +350,73 @@ async function toggleMode(field: 'webSearch' | 'deepThinking') {
   }
 }
 
+/** 服务端串行切换并校验原会话编号，成功后再更新草稿。 */
+async function changeConversation(target: string | null) {
+  const current = snapshot.value?.conversationId;
+  if (!current || locked.value || current === target) return;
+  switching.value = true;
+  error.value = '';
+  try {
+    await api.switchConversation(current, target);
+    await refresh();
+    focusRequested.value = true;
+  } catch (failure) {
+    report(failure);
+  } finally {
+    switching.value = false;
+  }
+}
+
+/** 浏览器粘贴事件只传递本次选中的图片，大小与格式由 Rust 再次检查。 */
+async function pasteImages(files: File[]) {
+  if (locked.value) return;
+  choosing.value = true;
+  error.value = '';
+  try {
+    if (files.length + attachments.value.length > 5) throw '每次最多添加 5 个附件。';
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) throw '单张图片不能超过 10 MiB。';
+      await api.pasteImage(await file.arrayBuffer());
+    }
+    await reloadAttachments();
+  } catch (failure) {
+    report(failure);
+  } finally {
+    choosing.value = false;
+    focusRequested.value = true;
+  }
+}
+
+/** 取消只作用于当前编号；请求结束前仍禁止重复发送。 */
+async function stopGeneration() {
+  if (!canStop.value || !activeRequest.value || stopping.value) return;
+  stopping.value = true;
+  try {
+    await api.stopGeneration(activeRequest.value);
+  } catch (failure) {
+    stopping.value = false;
+    report(failure);
+  }
+}
+
 async function sendMessage() {
   if (locked.value || !snapshot.value) return;
-  const content = draft.value.trim();
+  const original = draft.value;
+  const selectedText = quote.value;
+  const content = selectedText
+    ? (original.trim() || '请解释以下文字。') + '\n\n选中文字：\n' + selectedText
+    : original.trim();
   if (!content && !attachments.value.length) return;
+  if (Array.from(content).length > 16000) {
+    report('问题和选中文字合计不能超过 16000 个字符。');
+    return;
+  }
   const current = snapshot.value;
+  const requestId = crypto.randomUUID();
+  activeRequest.value = requestId;
+  quote.value = '';
   pending.value = {
+    answer: '',
     content: content || '请分析附件内容。',
     attachmentNames: attachments.value.map(attachment => attachment.name),
     waitingText: current.preferences.deepThinking
@@ -336,7 +428,20 @@ async function sendMessage() {
   error.value = '';
   busy.value = true;
   try {
-    await api.sendMessage(content);
+    const saved = await api.sendMessage(
+      content, current.conversationId, requestId, attachments.value.map(item => item.id),
+      part => {
+        if (activeRequest.value !== requestId || !pending.value) return;
+        canStop.value = true;
+        pending.value.answer += part;
+      },
+    );
+    canStop.value = false;
+    if (!saved) {
+      draft.value = original;
+      quote.value = selectedText;
+      return;
+    }
     try {
       await Promise.all([refresh(), reloadAttachments()]);
     } catch (failure) {
@@ -344,14 +449,24 @@ async function sendMessage() {
     }
   } catch (failure) {
     // 发送失败时恢复原文；附件由后端保留，并同步回界面。
-    draft.value = content;
+    draft.value = original;
+    quote.value = selectedText;
     report(failure);
     void reloadAttachments().catch(report);
   } finally {
+    activeRequest.value = '';
+    canStop.value = false;
+    stopping.value = false;
     pending.value = null;
     busy.value = false;
     focusRequested.value = true;
   }
+}
+
+/** 切换选区操作时替换快捷提示，保留用户自行补充的要求。 */
+function applySelectionAction(action: string) {
+  const extra = draft.value.replace(/^请(?:翻译|解释|润色)以下文字。/, '');
+  useSuggestion('请' + action + '以下文字。' + extra);
 }
 
 function useSuggestion(text: string) {
@@ -365,8 +480,8 @@ function handlePreferencesSaved() {
 }
 
 function handleCleared() {
-  scheduleRefresh();
-  void nextTick(() => composerRef.value?.focus());
+  error.value = '';
+  void refresh().then(() => { focusRequested.value = true; }).catch(report);
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
@@ -446,6 +561,19 @@ onBeforeUnmount(() => {
             <p>桌面上的小小陪伴</p>
           </div>
         </div>
+        <NSelect
+          class="conversation-select"
+          size="small"
+          :value="snapshot.conversationId"
+          :options="snapshot.conversations.map(item => ({ value: item.id, label: item.title }))"
+          :disabled="locked"
+          :input-props="{ 'aria-label': '切换会话' }"
+          @update:value="changeConversation"
+        />
+        <NButton size="small" circle secondary type="primary" :disabled="locked"
+          title="新建会话" aria-label="新建会话" @click="changeConversation(null)">
+          <template #icon><NIcon :component="AddOutline" /></template>
+        </NButton>
         <NTooltip>
           <template #trigger>
             <NButton
@@ -521,8 +649,8 @@ onBeforeUnmount(() => {
               quaternary
               circle
               size="small"
-              aria-label="清空对话"
-              title="清空对话"
+              aria-label="删除当前会话"
+              title="删除当前会话"
               :disabled="locked"
               @click="clearOpen = true"
             >
@@ -531,7 +659,7 @@ onBeforeUnmount(() => {
               </template>
             </NButton>
           </template>
-          清空当前聊天记录
+          删除当前会话
         </NTooltip>
       </section>
 
@@ -610,12 +738,28 @@ onBeforeUnmount(() => {
         </NTooltip>
       </section>
 
+      <section v-if="quote" class="selection-card" aria-label="选中文字">
+        <div class="selection-actions">
+          <strong>选中文字</strong>
+          <NButton v-for="action in ['翻译', '解释', '润色']" :key="action"
+            size="tiny" secondary :disabled="locked"
+            @click="applySelectionAction(action)">
+            {{ action }}
+          </NButton>
+          <NButton size="tiny" quaternary :disabled="locked" @click="quote = ''">移除</NButton>
+        </div>
+        <p>{{ quote }}</p>
+      </section>
       <ComposerBox
         ref="composerRef"
         v-model="draft"
         :attachments="attachments"
         :disabled="locked"
         :busy="busy"
+        :stopping="stopping || !canStop"
+        :quoted="!!quote"
+        @stop="stopGeneration"
+        @paste-images="pasteImages"
         :choosing="choosing"
         :placeholder="placeholder"
         @send="sendMessage"
@@ -649,6 +793,7 @@ onBeforeUnmount(() => {
       />
       <ClearHistoryModal
         v-model:show="clearOpen"
+        :current="snapshot.conversationId"
         @cleared="handleCleared"
       />
     </template>
@@ -750,8 +895,43 @@ onBeforeUnmount(() => {
   line-height: 1.4;
 }
 
-.chat-header > :last-child {
+.conversation-select {
+  flex: 1;
+  min-width: 75px;
+  max-width: 230px;
   margin-left: auto;
+}
+
+.selection-card {
+  margin: 6px 14px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  font-size: 12px;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-actions strong { margin-right: auto; }
+.selection-card p {
+  margin: 6px 0 0;
+  max-height: 65px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--text-muted);
+}
+
+@media (max-width: 490px) {
+  .brand-lockup > div { display: none; }
+  .chat-header { gap: 6px; }
+}
+
+.chat-header > :last-child {
   color: var(--text-muted);
 }
 

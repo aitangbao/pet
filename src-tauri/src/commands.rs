@@ -15,12 +15,15 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Snapshot> {
         .lock()
         .map_err(|_| AppError::State)?
         .clone();
+    let conversations = session.summaries();
     let mut messages = session.messages;
     for message in &mut messages {
         message.reasoning_content = None;
         message.server_tool_calls = None;
     }
     Ok(Snapshot {
+        conversations,
+        conversation_id: session.conversation_id,
         preferences: state.preferences()?,
         shortcut_warning: state
             .shortcut_warning
@@ -108,19 +111,33 @@ pub async fn import_character(state: State<'_, AppState>, app: tauri::AppHandle)
 }
 
 /// 一次只允许一个会话请求；网络调用不持有文件锁，成功后一次性写入用户和助手消息。
-/// 请求失败不改动历史；原子保存失败时也不会向界面宣告发送成功。
+/// 返回 true 表示已保存，false 表示主动停止；失败或停止不改动历史。
 #[tauri::command]
 pub async fn send_message(
     content: String,
+    request_id: uuid::Uuid,
+    conversation_id: uuid::Uuid,
+    attachment_ids: Vec<String>,
+    on_delta: tauri::ipc::Channel<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
-) -> Result<()> {
+) -> Result<bool> {
     let _guard = state.operation.try_lock().map_err(|_| AppError::Busy)?;
     let attachments = state
         .attachments
         .lock()
         .map_err(|_| AppError::State)?
         .clone();
+    // 截图和拖放通过异步事件刷新。界面未确认的新增附件不能随旧草稿发送。
+    if !attachments
+        .iter()
+        .map(|a| &a.info.id)
+        .eq(attachment_ids.iter())
+    {
+        return Err(AppError::Validation(
+            "附件已变化，请确认列表后重新发送。".into(),
+        ));
+    }
     let text = if content.trim().is_empty() && !attachments.is_empty() {
         "请分析附件内容。"
     } else {
@@ -130,6 +147,11 @@ pub async fn send_message(
         return Err(AppError::Validation("请输入 1～16000 个字符。".into()));
     }
     let mut session = state.session.lock().map_err(|_| AppError::State)?.clone();
+    if session.conversation_id != conversation_id {
+        return Err(AppError::Validation(
+            "当前会话已变化，请重新确认后发送。".into(),
+        ));
+    }
     let role_prompt = state
         .characters
         .lock()
@@ -151,15 +173,36 @@ pub async fn send_message(
     let mut user = Message::new(Role::User, text.into());
     user.attachment_names = attachments.iter().map(|a| a.info.name.clone()).collect();
     session.messages.push(user);
-    let reply = deepseek::reply(
+    // 取消时直接丢弃上传或推理请求，保留原附件，不把未完成的消息写入历史。
+    let (cancel, stopped) = tokio::sync::oneshot::channel();
+    *state.cancellation.lock().map_err(|_| AppError::State)? = Some((request_id, cancel));
+    // 首个空帧表示停止通道已就绪，避免前端在注册之前发出取消。
+    let _ = on_delta.send(String::new());
+    let request = deepseek::reply(
         &state.client,
         &config,
         prompt,
         &session.messages,
         &preferences.options,
         &attachments,
-    )
-    .await?;
+        |part| {
+            let _ = on_delta.send(part.to_owned());
+        },
+    );
+    let result = tokio::select! {
+        biased;
+        _ = stopped => None,
+        answer = request => Some(answer),
+    };
+    let active = state
+        .cancellation
+        .lock()
+        .map_err(|_| AppError::State)?
+        .take();
+    if active.is_none() || result.is_none() {
+        return Ok(false);
+    }
+    let reply = result.ok_or(AppError::State)??;
     let mut content = reply.reply;
     if !reply.sources.is_empty() {
         content.push_str("\n\n参考来源");
@@ -184,18 +227,44 @@ pub async fn send_message(
     let _ = app.emit("attachments-changed", ());
     let _ = app.emit("session-changed", ());
     let _ = app.emit("pet-emotion", reply.emotion);
-    Ok(())
+    Ok(true)
 }
 
-/// 清空与正在进行的发送互斥，防止旧请求完成后把已清除的记录写回。
+/// 停止指定请求，不等待发送锁。已经完成的请求保持提交结果。
 #[tauri::command]
-pub async fn clear_history(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<()> {
+pub fn stop_generation(state: State<'_, AppState>, request_id: uuid::Uuid) -> Result<()> {
+    state.stop_request(request_id)
+}
+
+/// 切换或新建时隔离上下文，未发送附件必须先处理，避免跨会话误发。
+#[tauri::command]
+pub async fn switch_conversation(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    current: uuid::Uuid,
+    target: Option<uuid::Uuid>,
+    delete: bool,
+) -> Result<uuid::Uuid> {
     let _guard = state.operation.try_lock().map_err(|_| AppError::Busy)?;
+    if !state
+        .attachments
+        .lock()
+        .map_err(|_| AppError::State)?
+        .is_empty()
+    {
+        return Err(AppError::Validation(
+            "请先发送或移除当前会话的附件。".into(),
+        ));
+    }
     let mut session = state.session.lock().map_err(|_| AppError::State)?.clone();
-    session.messages.clear();
+    if session.conversation_id != current || (delete && target.is_some()) {
+        return Err(AppError::State);
+    }
+    session.switch(target, delete)?;
+    let id = session.conversation_id;
     state.commit(session)?;
     let _ = app.emit("session-changed", ());
-    Ok(())
+    Ok(id)
 }
 
 /// 返回磁盘配置摘要；密钥只以“已配置”状态展示。
@@ -358,4 +427,29 @@ pub async fn remove_attachment(
         .retain(|a| a.info.id != id);
     let _ = app.emit("attachments-changed", ());
     Ok(())
+}
+
+/// 只处理用户在输入框粘贴的二进制数据，不主动读取系统剪贴板。
+#[tauri::command]
+pub fn paste_image(
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<()> {
+    let _guard = state.operation.try_lock().map_err(|_| AppError::Busy)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(AppError::State);
+    };
+    crate::attachments::paste(
+        &mut *state.attachments.lock().map_err(|_| AppError::State)?,
+        bytes,
+    )?;
+    let _ = app.emit("attachments-changed", ());
+    Ok(())
+}
+
+/// 按临时附件编号获取本地预览，发送或移除后编号立即失效。
+#[tauri::command]
+pub fn preview_image(id: String, state: State<'_, AppState>) -> Result<String> {
+    crate::attachments::preview(&state.attachments.lock().map_err(|_| AppError::State)?, &id)
 }

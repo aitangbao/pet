@@ -192,6 +192,7 @@ async function save() {
             <p class="field-hint">
               在其他应用中按下即可打开或隐藏聊天。自定义组合需包含 Ctrl、Command 或 Alt/Option。
             </p>
+            <p v-if="mac" class="field-hint">⌥⇧S 框选截图 · ⌥⇧T 引用选中文字 · ⌘V 粘贴图片。确认发送后才会提交给模型。</p>
           </NFormItem>
 
           <NFormItem

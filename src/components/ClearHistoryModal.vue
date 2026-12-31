@@ -3,7 +3,7 @@ import { NAlert, NModal } from 'naive-ui';
 import { computed, ref, watch } from 'vue';
 import { api, errorText } from '../api';
 
-const props = defineProps<{ show: boolean }>();
+const props = defineProps<{ show: boolean; current: string }>();
 const emit = defineEmits<{
   'update:show': [value: boolean];
   cleared: [];
@@ -31,7 +31,7 @@ async function confirm() {
   busy.value = true;
   error.value = '';
   try {
-    await api.clearHistory();
+    await api.switchConversation(props.current, null, true);
     emit('cleared');
     emit('update:show', false);
     return true;
@@ -49,8 +49,8 @@ async function confirm() {
     v-model:show="showModel"
     preset="dialog"
     type="warning"
-    title="清空这段对话？"
-    positive-text="清空"
+    title="删除这段对话？"
+    positive-text="删除"
     negative-text="取消"
     :loading="busy"
     :closable="!busy"
@@ -60,7 +60,7 @@ async function confirm() {
     @negative-click="showModel = false"
   >
     <p class="clear-copy">
-      将删除本地聊天记录，无法撤销。API 配置、角色和当前偏好不会被更改。
+      将删除当前会话的聊天记录和草稿，无法撤销。其他会话不受影响。
     </p>
     <NAlert
       v-if="error"

@@ -104,7 +104,60 @@ fn read(path: &Path) -> Result<Attachment> {
     if bytes.is_empty() || bytes.len() > MAX_FILE {
         return Err(AppError::Validation("单个附件不能超过 10 MiB。".into()));
     }
-    let (kind, mime) = match ext.as_str() {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("附件")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(180)
+        .collect();
+    from_bytes(bytes, &ext, name)
+}
+
+/// 剪贴板图片只在内存校验和保存，不接受前端传来的文件路径。
+pub fn paste(current: &mut Vec<Attachment>, bytes: &[u8]) -> Result<()> {
+    if current.len() >= 5
+        || bytes.len() > MAX_FILE
+        || current.iter().map(|a| a.info.size).sum::<usize>() + bytes.len() > MAX_TOTAL
+    {
+        return Err(AppError::Validation(
+            "最多 5 个附件，单张图片不超过 10 MiB，合计不超过 20 MiB。".into(),
+        ));
+    }
+    let ext = if bytes.starts_with(&[0xff, 0xd8]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF") {
+        "gif"
+    } else if bytes.starts_with(b"RIFF") {
+        "webp"
+    } else {
+        "png"
+    };
+    current.push(from_bytes(
+        bytes.to_vec(),
+        ext,
+        format!("粘贴图片-{}.{ext}", chrono::Local::now().format("%H%M%S")),
+    )?);
+    Ok(())
+}
+
+/// 预览仅允许当前待发的已验证图片，不提供磁盘读取或远程请求能力。
+pub fn preview(current: &[Attachment], id: &str) -> Result<String> {
+    let image = current
+        .iter()
+        .find(|a| a.info.id == id && a.info.kind == "image")
+        .ok_or(AppError::State)?;
+    Ok(format!(
+        "data:{};base64,{}",
+        image.mime,
+        STANDARD.encode(image.bytes.as_slice())
+    ))
+}
+
+/// 共享文件签名检查，避免直接相信剪贴板 MIME 或扩展名。
+fn from_bytes(bytes: Vec<u8>, ext: &str, name: String) -> Result<Attachment> {
+    let (kind, mime) = match ext {
         "png" => ("image", "image/png"),
         "jpg" | "jpeg" => ("image", "image/jpeg"),
         "gif" => ("image", "image/gif"),
@@ -133,14 +186,6 @@ fn read(path: &Path) -> Result<Attachment> {
             ));
         }
     }
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("附件")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(180)
-        .collect();
     Ok(Attachment {
         info: AttachmentInfo {
             id: uuid::Uuid::new_v4().to_string(),
@@ -277,6 +322,21 @@ mod tests {
             &tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Leave)
         )
         .is_none());
+    }
+
+    #[test]
+    fn pasted_images_require_valid_signatures_and_respect_limits() {
+        let mut list = vec![];
+        assert!(paste(&mut list, b"plain text").is_err());
+        for _ in 0..5 {
+            paste(&mut list, b"GIF89a123").unwrap();
+        }
+        assert!(paste(&mut list, b"GIF89a123").is_err());
+        assert_eq!(list.len(), 5);
+        assert!(preview(&list, &list[0].info.id)
+            .unwrap()
+            .starts_with("data:image/gif;base64,"));
+        assert!(preview(&list, "absent").is_err());
     }
 
     #[test]

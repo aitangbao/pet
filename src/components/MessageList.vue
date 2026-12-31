@@ -67,6 +67,11 @@ watch(
   { immediate: true },
 );
 
+// 增量输出时仅跟随贴底阅读的用户，向上翻阅历史时不抢滚动位置。
+watch(() => props.pending?.answer, () => {
+  if (stickToBottom.value) void nextTick(() => scrollToBottom());
+});
+
 onMounted(() => {
   const target = scrollEl.value;
   if (!target || typeof ResizeObserver === 'undefined') return;
@@ -233,7 +238,10 @@ defineExpose({ scrollToBottom });
             <span class="message-author">{{ character.manifest.displayName }}</span>
             <span>正在回复</span>
           </div>
-          <div class="message-bubble waiting-bubble">
+          <div v-if="pending.answer" class="message-bubble">
+            <p class="message-text">{{ pending.answer }}</p>
+          </div>
+          <div v-else class="message-bubble waiting-bubble">
             <NSpin size="small" />
             <span>{{ pending.waitingText }}</span>
           </div>

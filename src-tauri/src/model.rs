@@ -150,6 +150,8 @@ impl Default for Preferences {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub conversation_id: uuid::Uuid,
+    pub conversations: Vec<ConversationSummary>,
     pub preferences: Preferences,
     pub shortcut_warning: Option<String>,
     pub characters: Vec<Character>,
@@ -161,8 +163,112 @@ pub struct Snapshot {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    /// 旧文件没有会话编号，使用固定零值确保首次加载时也能稳定识别。
+    #[serde(default)]
+    pub conversation_id: uuid::Uuid,
+    /// 非当前会话只在后端保留，切换时与当前消息一起原子写入。
+    #[serde(default)]
+    pub archived: Vec<Conversation>,
     #[serde(default)]
     pub selected_id: String,
     #[serde(default)]
     pub messages: Vec<Message>,
+}
+
+/// 仅存储非当前会话的独立上下文，角色与模型偏好仍由所有会话共享。
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    id: uuid::Uuid,
+    messages: Vec<Message>,
+}
+
+/// 列表只传递首条问题摘要，不下发其他会话的历史或推理内容。
+#[derive(Serialize)]
+pub struct ConversationSummary {
+    id: uuid::Uuid,
+    title: String,
+}
+
+impl Session {
+    /// 当前会话排在首位，其余按最近切换顺序排列。
+    pub fn summaries(&self) -> Vec<ConversationSummary> {
+        std::iter::once((self.conversation_id, &self.messages))
+            .chain(self.archived.iter().map(|c| (c.id, &c.messages)))
+            .map(|(id, messages)| ConversationSummary {
+                id,
+                title: messages
+                    .first()
+                    .map(|m| {
+                        m.content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(32)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| "新对话".into()),
+            })
+            .collect()
+    }
+
+    /// 空编号新建，指定编号切换；删除当前会话时回到上一段对话或全新空页。
+    pub fn switch(&mut self, target: Option<uuid::Uuid>, delete: bool) -> crate::error::Result<()> {
+        let next = if delete && !self.archived.is_empty() {
+            self.archived.remove(0)
+        } else if let Some(id) = target {
+            let index = self
+                .archived
+                .iter()
+                .position(|c| c.id == id)
+                .ok_or_else(|| {
+                    crate::error::AppError::Validation("会话不存在，请刷新后重试。".into())
+                })?;
+            self.archived.remove(index)
+        } else {
+            Conversation {
+                id: uuid::Uuid::new_v4(),
+                messages: Vec::new(),
+            }
+        };
+        if !delete {
+            self.archived.insert(
+                0,
+                Conversation {
+                    id: self.conversation_id,
+                    messages: std::mem::take(&mut self.messages),
+                },
+            );
+        }
+        self.conversation_id = next.id;
+        self.messages = next.messages;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::*;
+    #[test]
+    fn legacy_history_is_isolated_and_survives_restart() {
+        let mut session: Session =
+            serde_json::from_str(r#"{"selectedId":"old","messages":[]}"#).unwrap();
+        session
+            .messages
+            .push(Message::new(Role::User, "原问题".into()));
+        let original = session.conversation_id;
+        session.switch(None, false).unwrap();
+        assert!(session.messages.is_empty());
+        session
+            .messages
+            .push(Message::new(Role::User, "新问题".into()));
+        let mut loaded: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert!(loaded.switch(Some(uuid::Uuid::new_v4()), false).is_err());
+        loaded.switch(Some(original), false).unwrap();
+        assert_eq!(loaded.messages[0].content, "原问题");
+        loaded.switch(None, true).unwrap();
+        assert_eq!(loaded.messages[0].content, "新问题");
+        assert_eq!(loaded.summaries().len(), 1);
+    }
 }
