@@ -175,7 +175,7 @@ fn main() {
         .expect("pet 启动失败，请检查系统 WebView 和应用数据目录权限");
 }
 
-/// 以物理像素扣除系统标题栏和四周留白，避免初始大窗口使输入框超出工作区。
+/// 仅约束初始宽度以适配窄屏，保留窗口创建时的高度，不因加宽而拉高或压低窗口。
 fn initial_chat_size(
     inner: tauri::PhysicalSize<u32>,
     outer: tauri::PhysicalSize<u32>,
@@ -188,15 +188,7 @@ fn initial_chat_size(
         .saturating_sub(margin)
         .saturating_sub(outer.width.saturating_sub(inner.width))
         .max(1);
-    let available_height = work_area
-        .height
-        .saturating_sub(margin)
-        .saturating_sub(outer.height.saturating_sub(inner.height))
-        .max(1);
-    tauri::PhysicalSize::new(
-        inner.width.min(available_width),
-        inner.height.min(available_height),
-    )
+    tauri::PhysicalSize::new(inner.width.min(available_width), inner.height)
 }
 
 #[cfg(test)]
@@ -205,46 +197,30 @@ mod window_size_tests {
     use tauri::PhysicalSize as Size;
 
     #[test]
-    fn larger_initial_window_fits_small_screens_including_title_bar() {
-        assert_eq!(
-            initial_chat_size(
-                Size::new(640, 900),
-                Size::new(640, 932),
-                Size::new(1280, 720),
-                1.0
-            ),
-            Size::new(640, 656)
-        );
-        assert_eq!(
-            initial_chat_size(
-                Size::new(640, 900),
-                Size::new(640, 932),
-                Size::new(1920, 1080),
-                1.0
-            ),
-            Size::new(640, 900)
-        );
+    fn wider_initial_window_preserves_height_on_normal_and_narrow_screens() {
+        for (work_width, expected_width) in [(1920, 640), (500, 468)] {
+            assert_eq!(
+                initial_chat_size(
+                    Size::new(640, 680),
+                    Size::new(640, 712),
+                    Size::new(work_width, 720),
+                    1.0
+                ),
+                Size::new(expected_width, 680)
+            );
+        }
     }
 
     #[test]
-    fn initial_window_uses_physical_pixels_on_retina_and_narrow_screens() {
+    fn initial_width_uses_physical_pixels_and_does_not_resize_height() {
         assert_eq!(
             initial_chat_size(
-                Size::new(1280, 1800),
-                Size::new(1280, 1864),
-                Size::new(2560, 1440),
+                Size::new(1280, 1360),
+                Size::new(1280, 1424),
+                Size::new(1000, 1440),
                 2.0
             ),
-            Size::new(1280, 1312)
-        );
-        assert_eq!(
-            initial_chat_size(
-                Size::new(640, 900),
-                Size::new(640, 932),
-                Size::new(500, 720),
-                1.0
-            ),
-            Size::new(468, 656)
+            Size::new(936, 1360)
         );
     }
 }
