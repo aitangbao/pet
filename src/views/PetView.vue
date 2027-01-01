@@ -4,9 +4,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ChatbubbleEllipsesOutline,
   CheckmarkOutline,
-  LogInOutline,
-  KeyOutline,
-  OptionsOutline,
+  AddOutline,
+  ChevronBackOutline,
+  FishOutline,
+  SettingsOutline,
   PauseOutline,
   PlayOutline,
   PowerOutline,
@@ -45,10 +46,7 @@ const menuRequests = createRequestGate();
 const menuX = ref(0);
 const menuY = ref(0);
 const paused = ref(false);
-const startupEnabled = ref<boolean | null>(null);
-const startupLoading = ref(false);
-const startupBusy = ref(false);
-const startupRequests = createRequestGate();
+const roleMenu = ref(false);
 const dockHint = ref(false);
 const dockHintPosition = ref({ top: 34, left: 120 });
 
@@ -68,43 +66,35 @@ function renderIcon(component: Component) {
   return () => h(NIcon, { size: 16 }, { default: () => h(component) });
 }
 
-const menuOptions = computed<DropdownOption[]>(() => [
-  {
-    label: '打开聊天',
-    key: 'chat',
-    icon: renderIcon(ChatbubbleEllipsesOutline),
-  },
-  {
-    label: `聊天快捷键（${shortcutLabel.value}）…`,
-    key: 'shortcut',
-    icon: renderIcon(KeyOutline),
-  },
-  {
-    label: '聊天提示词…',
-    key: 'prompt',
-    icon: renderIcon(OptionsOutline),
-  },
-  {
-    label: startupBusy.value ? '登录时自动启动（设置中…）'
-      : startupLoading.value ? '登录时自动启动（读取中…）'
-        : startupEnabled.value === null ? '登录时自动启动（不可用）'
-          : `登录时自动启动（${startupEnabled.value ? '已开启' : '已关闭'}）`,
-    key: 'startup',
-    disabled: startupLoading.value || startupBusy.value || startupEnabled.value === null,
-    icon: renderIcon(startupEnabled.value ? CheckmarkOutline : LogInOutline),
-  },
-  { type: 'divider', key: 'divider' },
-  {
-    label: paused.value ? '继续散步' : '暂停散步',
-    key: 'walk',
-    icon: renderIcon(paused.value ? PlayOutline : PauseOutline),
-  },
-  {
-    label: '退出 pet',
-    key: 'quit',
-    icon: renderIcon(PowerOutline),
-  },
-]);
+// 桌宠窗口较窄，角色列表在原菜单内展开，避免侧向子菜单超出透明窗口。
+const menuOptions = computed<DropdownOption[]>(() => {
+  if (roleMenu.value) {
+    return [
+      { label: '返回', key: 'back', icon: renderIcon(ChevronBackOutline) },
+      { type: 'divider', key: 'roles-start' },
+      ...(snapshot.value?.characters ?? []).map(({ manifest }) => ({
+        key: 'role:' + manifest.id,
+        label: () => h('span', { class: 'pet-role-name', title: manifest.displayName }, manifest.displayName),
+        icon: manifest.id === snapshot.value?.selectedId ? renderIcon(CheckmarkOutline) : undefined,
+      })),
+      { type: 'divider', key: 'roles-end' },
+      { label: '管理角色…', key: 'manage', icon: renderIcon(SettingsOutline) },
+    ];
+  }
+  return [
+    { label: () => h('span', { class: 'pet-menu-label' }, [
+      '打开聊天', h('small', snapshot.value?.preferences.shortcut ? shortcutLabel.value : ''),
+    ]), key: 'chat', icon: renderIcon(ChatbubbleEllipsesOutline) },
+    { label: '新建会话', key: 'new', icon: renderIcon(AddOutline) },
+    { type: 'divider', key: 'chat-end' },
+    { label: () => h('span', { class: 'pet-menu-label' }, ['切换角色', h('span', '›')]), key: 'roles', icon: renderIcon(FishOutline) },
+    { label: paused.value ? '继续散步' : '暂停散步', key: 'walk',
+      icon: renderIcon(paused.value ? PlayOutline : PauseOutline) },
+    { type: 'divider', key: 'pet-end' },
+    { label: '设置…', key: 'general', icon: renderIcon(SettingsOutline) },
+    { label: '退出 pet', key: 'quit', icon: renderIcon(PowerOutline) },
+  ];
+});
 
 let disposed = false;
 let refreshQueue: Promise<void> = Promise.resolve();
@@ -276,45 +266,6 @@ function drawPet() {
   );
 }
 
-/** 每次打开右键菜单读取系统注册状态；旧请求不能覆盖后续切换结果。 */
-async function loadStartup() {
-  if (startupBusy.value) return;
-  const ticket = startupRequests.begin();
-  startupLoading.value = true;
-  try {
-    const status = await api.getStartupStatus();
-    if (disposed || !startupRequests.isCurrent(ticket)) return;
-    startupEnabled.value = status.enabled;
-    if (status.warning) report(status.warning);
-  } catch (value) {
-    if (!disposed && startupRequests.isCurrent(ticket)) {
-      startupEnabled.value = null;
-      report(value);
-    }
-  } finally {
-    if (!disposed && startupRequests.isCurrent(ticket)) startupLoading.value = false;
-  }
-}
-
-/** 菜单点击后立即设置；成功前保持原显示状态，防止重复点击和错误提示已开启。 */
-async function toggleStartup() {
-  if (startupBusy.value || startupLoading.value || startupEnabled.value === null) return;
-  const enabled = !startupEnabled.value;
-  startupBusy.value = true;
-  startupRequests.cancel();
-  try {
-    const status = await api.setStartupEnabled(enabled);
-    if (!disposed) startupEnabled.value = status.enabled;
-  } catch (value) {
-    if (!disposed) {
-      startupEnabled.value = null;
-      report(value);
-    }
-  } finally {
-    if (!disposed) startupBusy.value = false;
-  }
-}
-
 /** 右击不一定激活透明窗口；先获得原生焦点，才能可靠接收点击桌面后的失焦事件。 */
 async function openMenu(x: number, y: number) {
   const ticket = menuRequests.begin();
@@ -324,8 +275,8 @@ async function openMenu(x: number, y: number) {
     if (disposed || !menuRequests.isCurrent(ticket)) return;
     menuX.value = Math.max(8, Math.min(Math.round(x) - 28, window.innerWidth - 224));
     menuY.value = Math.max(8, Math.min(Math.round(y), window.innerHeight - 232));
+    roleMenu.value = false;
     menuOpen.value = true;
-    void loadStartup();
   } catch (value) {
     if (!disposed && menuRequests.isCurrent(ticket)) {
       closeMenu();
@@ -341,7 +292,8 @@ function closeMenu() {
 
 /** 手动控制的下拉菜单需要接收组件的关闭请求，否则 Esc 等行为无法同步可见状态。 */
 function handleMenuVisibility(visible: boolean) {
-  if (!visible) closeMenu();
+  // Naive UI 选中一项后会同步发出关闭事件，切换菜单层级时保留窗口。
+  if (!visible && !changingMenu) closeMenu();
 }
 
 function handleMenuKeydown(event: KeyboardEvent) {
@@ -431,7 +383,14 @@ function handleWindowBlur() {
   handlePointerEnd();
 }
 
+let changingMenu = false;
 function handleMenuSelect(key: string | number) {
+  if (key === 'roles' || key === 'back') {
+    changingMenu = true;
+    roleMenu.value = key === 'roles';
+    void nextTick(() => { changingMenu = false; });
+    return;
+  }
   closeMenu();
   // 手动下拉菜单关闭后把焦点还给桌宠，键盘用户可以继续用 Enter 或 Shift+F10。
   void nextTick(() => canvasRef.value?.focus());
@@ -439,14 +398,12 @@ function handleMenuSelect(key: string | number) {
     case 'chat':
       void perform(() => api.showChat());
       break;
-    case 'shortcut':
-      void perform(() => api.openPreferences('shortcut'));
+    case 'new':
+    case 'general':
+      void perform(() => api.openChatAction(key));
       break;
-    case 'prompt':
-      void perform(() => api.openPreferences('prompt'));
-      break;
-    case 'startup':
-      void perform(toggleStartup);
+    case 'manage':
+      void perform(() => api.openChatAction('role'));
       break;
     case 'walk':
       paused.value = !paused.value;
@@ -457,6 +414,10 @@ function handleMenuSelect(key: string | number) {
       void perform(() => api.quitApp());
       break;
     default:
+      if (typeof key === 'string' && key.startsWith('role:')) {
+        const id = key.slice(5);
+        if (id !== snapshot.value?.selectedId) void perform(() => api.selectCharacter(id));
+      }
       break;
   }
 }
@@ -513,7 +474,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true;
   window.clearTimeout(noticeTimer);
-  startupRequests.cancel();
   dragging = false;
   dragSequence++;
   closeMenu();
@@ -592,6 +552,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+:global(.pet-menu-label) {
+  display: flex;
+  width: 142px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+:global(.pet-menu-label small), :global(.pet-role-name) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:global(.pet-menu-label small) { color: var(--text-faint); max-width: 84px; }
+:global(.pet-role-name) { display: block; width: 142px; }
 .pet-view {
   position: relative;
   width: 100%;

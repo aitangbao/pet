@@ -52,9 +52,9 @@ fn main() {
             let chat = MenuItem::with_id(app, "chat", "打开聊天", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 pet", true, None::<&str>)?;
-            let shortcut = MenuItem::with_id(app, "shortcut", "聊天快捷键…", true, None::<&str>)?;
-            let prompt = MenuItem::with_id(app, "prompt", "聊天提示词…", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&chat, &shortcut, &prompt, &show, &quit])?;
+            let new_chat = MenuItem::with_id(app, "new", "新建会话", true, None::<&str>)?;
+            let settings = MenuItem::with_id(app, "general", "设置…", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&chat, &new_chat, &show, &settings, &quit])?;
             TrayIconBuilder::new()
                 .icon(tauri::image::Image::from_bytes(include_bytes!(
                     "../icons/32x32.png"
@@ -68,11 +68,8 @@ fn main() {
                     "show" => {
                         let _ = docking::restore_pet(app.clone());
                     }
-                    "shortcut" => {
-                        let _ = commands::open_preferences(app.clone(), "shortcut".into());
-                    }
-                    "prompt" => {
-                        let _ = commands::open_preferences(app.clone(), "prompt".into());
+                    action @ ("general" | "new") => {
+                        let _ = commands::open_chat_action(app.clone(), action.into());
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -167,7 +164,7 @@ fn main() {
             commands::get_settings,
             commands::save_settings,
             commands::quit_app,
-            commands::open_preferences,
+            commands::open_chat_action,
             commands::save_chat_options,
             commands::save_preferences,
             commands::pending_attachments,

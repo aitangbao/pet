@@ -3,7 +3,6 @@ import { getVersion } from '@tauri-apps/api/app';
 import type {
   AttachmentInfo,
   ChatOptions,
-  PreferenceSection,
   Preferences,
   Settings,
   SettingsInput,
@@ -47,8 +46,8 @@ export const api = {
   previewImage: (id: string) => invoke<string>('preview_image', { id }),
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (input: SettingsInput) => invoke<void>('save_settings', { input }),
-  openPreferences: (section: Exclude<PreferenceSection, ''>) =>
-    invoke<void>('open_preferences', { section }),
+  openChatAction: (action: 'general' | 'role' | 'new') =>
+    invoke<void>('open_chat_action', { action }),
   savePreferences: (preferences: Preferences) =>
     invoke<void>('save_preferences', { preferences }),
   saveChatOptions: (options: ChatOptions) =>

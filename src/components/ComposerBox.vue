@@ -132,6 +132,24 @@ defineExpose({ focus });
       @paste.capture="handlePaste"
       @focusout="composing = false"
     >
+      <NInput
+        ref="inputRef"
+        class="composer-input"
+        type="textarea"
+        :value="modelValue"
+        :autosize="{ minRows: 2, maxRows: 5 }"
+        :maxlength="16000"
+        :disabled="disabled"
+        :bordered="false"
+        :resizable="false"
+        :placeholder="placeholder"
+        :input-props="{ 'aria-label': '消息内容', autocomplete: 'off' }"
+        @update:value="value => emit('update:modelValue', value)"
+        @keydown="handleKeydown"
+      />
+    </div>
+
+    <div class="compose-footer">
       <NTooltip>
         <template #trigger>
           <NButton
@@ -152,32 +170,8 @@ defineExpose({ focus });
         添加附件，也可把文件拖入窗口
       </NTooltip>
 
-      <NInput
-        ref="inputRef"
-        class="composer-input"
-        type="textarea"
-        :value="modelValue"
-        :autosize="{ minRows: 1, maxRows: 5 }"
-        :maxlength="16000"
-        :disabled="disabled"
-        :bordered="false"
-        :resizable="false"
-        :placeholder="placeholder"
-        :input-props="{ 'aria-label': '消息内容', autocomplete: 'off' }"
-        @update:value="value => emit('update:modelValue', value)"
-        @keydown="handleKeydown"
-      />
-    </div>
-
-    <div class="compose-footer">
-      <span class="compose-hint">
-        <span><kbd>Enter</kbd> 发送</span>
-        <span
-          class="hint-separator"
-          aria-hidden="true"
-        >·</span>
-        <span class="hint-newline"><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
-      </span>
+      <slot name="modes" />
+      <span class="spacer" />
       <NButton v-if="busy" size="small" round secondary type="error"
         :loading="stopping" @click="emit('stop')">
         <template #icon><NIcon :component="StopCircleOutline" /></template>
@@ -187,7 +181,9 @@ defineExpose({ focus });
         v-else
         type="primary"
         size="small"
-        round
+        circle
+        aria-label="发送"
+        title="Enter 发送，Shift + Enter 换行"
         :disabled="disabled || !canSend"
         @click="emit('send')"
       >
@@ -196,7 +192,6 @@ defineExpose({ focus });
             :component="ArrowUpOutline"
           />
         </template>
-        发送
       </NButton>
     </div>
   </section>
@@ -277,7 +272,7 @@ defineExpose({ focus });
 
 .attach-button {
   flex: none;
-  margin-bottom: -2px;
+
   color: var(--text-muted);
 }
 
@@ -301,39 +296,11 @@ defineExpose({ focus });
 .compose-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   margin-top: 7px;
-  padding-left: 2px;
 }
-
-.compose-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-faint);
-  font-size: 10px;
-  line-height: 1.5;
-  white-space: nowrap;
-}
-
-kbd {
-  padding: 1px 5px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface-muted);
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 9px;
-  line-height: 1.35;
-}
-
-@media (max-width: 390px) {
-  .hint-newline,
-  .hint-separator {
-    display: none;
-  }
+.spacer { flex: 1; }
+@media (max-width: 430px) {
+  .compose-footer { gap: 2px; }
 }
 </style>

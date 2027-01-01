@@ -372,12 +372,15 @@ pub fn toggle_chat(app: tauri::AppHandle) -> Result<()> {
     }
 }
 
-/// 从桌宠菜单打开聊天偏好，可直接定位快捷键或提示词区域。
+/// 桌宠和托盘共用聊天入口。由聊天页检查编辑、附件和弹窗状态后处理新会话请求。
 #[tauri::command]
-pub fn open_preferences(app: tauri::AppHandle, section: String) -> Result<()> {
+pub fn open_chat_action(app: tauri::AppHandle, action: String) -> Result<()> {
+    if !matches!(action.as_str(), "general" | "role" | "new") {
+        return Err(AppError::State);
+    }
     crate::docking::restore_pet_for_chat(app.clone())?;
     focus_chat_window(&app)?;
-    app.emit_to("chat", "open-preferences", section)
+    app.emit_to("chat", "chat-action", action)
         .map_err(|_| AppError::State)?;
     Ok(())
 }

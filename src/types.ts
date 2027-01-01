@@ -69,7 +69,7 @@ export interface AttachmentInfo {
   kind: string;
 }
 
-export type PreferenceSection = 'shortcut' | 'prompt' | '';
+export type PreferenceSection = 'general' | 'model' | 'role';
 
 /** 发送中的本地占位消息，只用于界面即时反馈，不写入持久化历史。 */
 export interface PendingMessage {

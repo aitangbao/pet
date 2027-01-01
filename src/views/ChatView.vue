@@ -3,30 +3,30 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AddOutline,
-  CreateOutline,
   AttachOutline,
+  EllipsisHorizontalOutline,
+  PencilOutline,
+  PinOutline,
+  TrashOutline,
   BulbOutline,
-  FolderOpenOutline,
   GlobeOutline,
-  OptionsOutline,
   RefreshOutline,
   SettingsOutline,
-  TrashOutline,
 } from '@vicons/ionicons5';
 import {
   NAlert,
+  NDropdown,
   NButton,
   NIcon,
   NInput,
   NModal,
-  NSwitch,
   NSelect,
   NSpin,
   NTooltip,
-  type SelectOption,
 } from 'naive-ui';
 import {
   computed,
+  h,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -34,15 +34,12 @@ import {
   watch,
 } from 'vue';
 import { api, errorText } from '../api';
-import ApiSettingsModal from '../components/ApiSettingsModal.vue';
 import BrandMark from '../components/BrandMark.vue';
-import AppVersion from '../components/AppVersion.vue';
 import ClearHistoryModal from '../components/ClearHistoryModal.vue';
 import ComposerBox from '../components/ComposerBox.vue';
 import MessageList from '../components/MessageList.vue';
-import PreferencesModal from '../components/PreferencesModal.vue';
+import SettingsPage from '../components/SettingsPage.vue';
 import { openRelease, updates, useAutoUpdates } from '../updates';
-import { displayShortcut } from '../chat-utils.mjs';
 import type {
   AttachmentInfo,
   Character,
@@ -51,8 +48,6 @@ import type {
   PreferenceSection,
   Snapshot,
 } from '../types';
-
-const mac = /Mac/.test(navigator.platform);
 
 const snapshot = ref<Snapshot | null>(null);
 const attachments = ref<AttachmentInfo[]>([]);
@@ -80,24 +75,21 @@ const stopping = ref(false);
 const canStop = ref(false);
 const busy = ref(false);
 const choosing = ref(false);
-const importing = ref(false);
 const savingMode = ref(false);
 const switching = ref(false);
 const removing = ref(false);
 const error = ref('');
 const loadError = ref('');
 const pending = ref<PendingMessage | null>(null);
-const characterId = ref<string | null>(null);
 const settingsOpen = ref(false);
-const preferencesOpen = ref(false);
-const preferencesSection = ref<PreferenceSection>('');
-const pendingPreferenceSection = ref<PreferenceSection | null>(null);
+const preferencesSection = ref<PreferenceSection>('general');
+const pendingAction = ref<PreferenceSection | 'new' | null>(null);
 const clearOpen = ref(false);
 const dropHint = ref(false);
 const composerRef = ref<InstanceType<typeof ComposerBox> | null>(null);
 
 const locked = computed(
-  () => busy.value || choosing.value || importing.value
+  () => busy.value || choosing.value
     || savingMode.value || switching.value || removing.value,
 );
 const modeLocked = locked;
@@ -110,25 +102,22 @@ const selected = computed<Character | null>(() => {
   ) ?? current.characters[0] ?? null;
 });
 
-const characterOptions = computed<SelectOption[]>(() =>
-  (snapshot.value?.characters ?? []).map(character => ({
-    label: character.manifest.displayName,
-    value: character.manifest.id,
-  })),
-);
-
 const placeholder = computed(() => {
   const character = selected.value;
   if (!character) return '说点什么…';
   return `和${character.manifest.spokenName ?? character.manifest.displayName}说点什么…`;
 });
 
-const shortcutTooltip = computed(() => {
-  const preferences = snapshot.value?.preferences;
-  return preferences
-    ? `聊天快捷键：${displayShortcut(preferences.shortcut, mac)}`
-    : '聊天设置';
-});
+const currentConversation = computed(() => snapshot.value?.conversations.find(item => item.id === snapshot.value?.conversationId));
+const actionMenu = ref(false);
+const menuX = ref(0);
+const menuY = ref(0);
+const conversationActions = computed(() => [
+  { label: '重命名', key: 'rename', icon: () => h(NIcon, { component: PencilOutline, size: 16 }) },
+  { label: currentConversation.value?.pinned ? '取消置顶' : '置顶会话', key: 'pin', icon: () => h(NIcon, { component: PinOutline, size: 16 }) },
+  { type: 'divider' as const, key: 'separator' },
+  { label: '删除会话', key: 'delete', icon: () => h(NIcon, { component: TrashOutline, size: 16 }), disabled: !!editing.value, props: { style: { color: 'var(--danger)' } } },
+]);
 
 // 发送完成后后端会先广播 session-changed；一旦历史末尾变化就隐藏本地占位，避免重复气泡。
 const visiblePending = computed<PendingMessage | null>(() => {
@@ -197,12 +186,12 @@ watch(composerRef, composer => {
 });
 
 watch(
-  [focusRequested, composerRef, locked, settingsOpen, preferencesOpen, conversationOpen, clearOpen],
+  [focusRequested, composerRef, locked, settingsOpen, conversationOpen, clearOpen],
   () => {
     if (!focusRequested.value) return;
     // 设置和确认弹窗优先处理键盘输入，关闭后也不补执行过期的聚焦请求。
-    if (settingsOpen.value || preferencesOpen.value || conversationOpen.value || clearOpen.value
-      || pendingPreferenceSection.value !== null) {
+    if (settingsOpen.value || conversationOpen.value || clearOpen.value
+      || pendingAction.value !== null) {
       focusRequested.value = false;
       return;
     }
@@ -230,13 +219,9 @@ async function registerEvents() {
       void reloadAttachments().catch(report);
     })),
     register(listen<string>('attachment-error', event => report(event.payload))),
-    register(listen<string>('open-preferences', event => {
-      const section: PreferenceSection = event.payload === 'prompt'
-        ? 'prompt'
-        : event.payload === 'shortcut'
-          ? 'shortcut'
-          : '';
-      openPreferences(section);
+    register(listen<'general' | 'role' | 'new'>('chat-action', event => handleChatAction(event.payload))),
+    register(getCurrentWindow().onFocusChanged(event => {
+      if (!event.payload) actionMenu.value = false;
     })),
     register(getCurrentWindow().onDragDropEvent(event => {
       dropHint.value = event.payload.type === 'over'
@@ -253,60 +238,76 @@ async function loadInitial() {
     report(value);
   }
   if (snapshot.value) {
-    const section = pendingPreferenceSection.value;
-    pendingPreferenceSection.value = null;
+    const section = pendingAction.value;
+    pendingAction.value = null;
     if (section !== null) {
       await nextTick();
-      openPreferences(section);
+      handleChatAction(section);
     }
   }
 }
 
-watch(
-  () => snapshot.value?.selectedId,
-  selectedId => {
-    if (selectedId) characterId.value = selectedId;
-  },
-  { immediate: true },
-);
-
-function openPreferences(section: PreferenceSection = '') {
+// 所有入口共用同一设置页。新建会话不能绕过草稿、附件或未保存设置的保护。
+function handleChatAction(action: PreferenceSection | 'new') {
   if (!snapshot.value) {
-    pendingPreferenceSection.value = section;
+    pendingAction.value = action;
     return;
   }
-  if (locked.value) return;
-  settingsOpen.value = false;
-  preferencesSection.value = section;
-  preferencesOpen.value = true;
-}
-
-async function changeCharacter(value: string | number | null) {
-  if (typeof value !== 'string' || !snapshot.value || locked.value) return;
-  if (value === snapshot.value.selectedId) return;
-  switching.value = true;
-  error.value = '';
-  try {
-    await api.selectCharacter(value);
-    await refresh();
-  } catch (failure) {
-    report(failure);
-  } finally {
-    switching.value = false;
+  actionMenu.value = false;
+  if (conversationOpen.value || clearOpen.value) return;
+  if (locked.value) {
+    report('请先完成当前操作。');
+    return;
   }
+  if (action === 'new') {
+    if (settingsOpen.value) {
+      settingsNotice.value = '请先保存或取消设置，再新建会话。';
+    } else if (editing.value) {
+      report('请先完成历史问题编辑。');
+    } else {
+      void changeConversation(null);
+    }
+    return;
+  }
+  settingsNotice.value = '';
+  preferencesSection.value = action;
+  settingsOpen.value = true;
 }
 
-async function importCharacter() {
+const settingsNotice = ref('');
+function closeSettings() {
+  settingsOpen.value = false;
+  settingsNotice.value = '';
+  focusRequested.value = true;
+}
+
+/** 标题右键与省略号按钮打开相同菜单，键盘触发时以按钮位置为锚点。 */
+function showActions(event: MouseEvent) {
   if (locked.value) return;
-  importing.value = true;
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  menuX.value = event.type === 'contextmenu' && event.clientX ? event.clientX : rect.left;
+  menuY.value = event.type === 'contextmenu' && event.clientY ? event.clientY : rect.bottom + 4;
+  actionMenu.value = true;
+}
+
+function chooseAction(key: string) {
+  actionMenu.value = false;
+  const current = currentConversation.value;
+  if (!current || locked.value) return;
   error.value = '';
-  try {
-    await api.importCharacter();
-    await refresh();
-  } catch (failure) {
-    report(failure);
-  } finally {
-    importing.value = false;
+  if (key === 'delete') {
+    if (!editing.value) clearOpen.value = true;
+    return;
+  }
+  conversationId.value = current.id;
+  conversationTitle.value = current.customTitle;
+  conversationPinned.value = current.pinned;
+  conversationError.value = '';
+  if (key === 'pin') {
+    conversationPinned.value = !current.pinned;
+    void saveConversation();
+  } else if (key === 'rename') {
+    conversationOpen.value = true;
   }
 }
 
@@ -358,17 +359,7 @@ async function toggleMode(field: 'webSearch' | 'deepThinking') {
   }
 }
 
-/** 保存时携带打开弹窗时的编号，防止异步刷新后写错会话。 */
-function manageConversation() {
-  const current = snapshot.value?.conversations.find(item => item.id === snapshot.value?.conversationId);
-  if (!current || locked.value) return;
-  conversationId.value = current.id;
-  conversationTitle.value = current.customTitle;
-  conversationPinned.value = current.pinned;
-  conversationError.value = '';
-  conversationOpen.value = true;
-}
-
+/** 仅修改打开菜单时选中的会话，重命名与置顶共用后端校验和写盘。 */
 async function saveConversation() {
   if (locked.value) return false;
   switching.value = true;
@@ -378,7 +369,8 @@ async function saveConversation() {
     conversationOpen.value = false;
     return true;
   } catch (failure) {
-    conversationError.value = errorText(failure);
+    if (conversationOpen.value) conversationError.value = errorText(failure);
+    else report(failure);
     return false;
   } finally {
     switching.value = false;
@@ -536,10 +528,6 @@ function useSuggestion(text: string) {
   void nextTick(() => composerRef.value?.focus());
 }
 
-function handlePreferencesSaved() {
-  scheduleRefresh();
-}
-
 function handleCleared() {
   error.value = '';
   void refresh().then(() => { focusRequested.value = true; }).catch(report);
@@ -547,8 +535,13 @@ function handleCleared() {
 
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  if (actionMenu.value) {
+    event.preventDefault();
+    actionMenu.value = false;
+    return;
+  }
   // 捕获阶段先于 Naive UI 的弹窗 Esc 处理，弹窗打开时不能连带隐藏整个聊天窗口。
-  if (settingsOpen.value || preferencesOpen.value || conversationOpen.value || clearOpen.value) return;
+  if (settingsOpen.value || conversationOpen.value || clearOpen.value) return;
   // 下拉菜单开着时先让 Naive UI 收起菜单；下一次 Esc 才隐藏聊天窗口。
   const popupOpen = Array.from(
     document.querySelectorAll('.n-base-select-menu, .n-dropdown-menu'),
@@ -615,118 +608,34 @@ onBeforeUnmount(() => {
 
     <template v-else-if="selected">
       <header class="chat-header">
-        <div class="brand-lockup">
-          <BrandMark :size="42" />
-          <div>
-            <h1>pet <AppVersion /></h1>
-            <p>桌面上的小小陪伴</p>
-          </div>
+        <BrandMark :size="32" />
+        <div class="conversation-select" @contextmenu.prevent="showActions">
+          <NSelect
+            size="small"
+            :bordered="false"
+            :value="snapshot.conversationId"
+            :options="snapshot.conversations.map(item => ({ value: item.id, label: (item.pinned ? '📌 ' : '') + item.title }))"
+            :disabled="locked || !!editing"
+            :input-props="{ 'aria-label': '切换会话' }"
+            @update:value="changeConversation"
+          />
         </div>
-        <NSelect
-          class="conversation-select"
-          size="small"
-          :value="snapshot.conversationId"
-          :options="snapshot.conversations.map(item => ({ value: item.id, label: (item.pinned ? '📌 ' : '') + item.title }))"
-          :disabled="locked || !!editing"
-          :input-props="{ 'aria-label': '切换会话' }"
-          @update:value="changeConversation"
-        />
-        <NButton size="small" circle quaternary :disabled="locked"
-          title="重命名或置顶当前会话" aria-label="重命名或置顶当前会话" @click="manageConversation">
-          <template #icon><NIcon :component="CreateOutline" /></template>
+        <NButton quaternary circle size="small" aria-label="会话操作" title="会话操作" :disabled="locked"
+          @click="showActions">
+          <NIcon :component="EllipsisHorizontalOutline" :size="18" />
         </NButton>
-        <NButton size="small" circle secondary type="primary" :disabled="locked || !!editing"
+        <NDropdown trigger="manual" :style="{ minWidth: '148px' }" placement="bottom-start" :show="actionMenu" :x="menuX" :y="menuY"
+          :options="conversationActions" @select="chooseAction" @clickoutside="actionMenu = false"
+          @update:show="value => actionMenu = value" />
+        <NButton class="new-chat" size="small" quaternary circle :disabled="locked || !!editing"
           title="新建会话" aria-label="新建会话" @click="changeConversation(null)">
-          <template #icon><NIcon :component="AddOutline" /></template>
+          <NIcon :component="AddOutline" :size="21" />
         </NButton>
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              quaternary
-              circle
-              aria-label="打开 API 设置"
-              title="API 设置"
-              :disabled="locked"
-              @click="settingsOpen = true"
-            >
-              <template #icon>
-                <NIcon :component="SettingsOutline" />
-              </template>
-            </NButton>
-          </template>
-          API 设置
-        </NTooltip>
+        <NButton quaternary circle size="small" aria-label="设置" title="设置" :disabled="locked"
+          @click="handleChatAction('general')">
+          <NIcon :component="SettingsOutline" :size="18" />
+        </NButton>
       </header>
-
-      <section
-        class="chat-toolbar"
-        aria-label="角色与聊天工具"
-      >
-        <NSelect
-          class="character-select"
-          size="small"
-          :value="characterId"
-          :options="characterOptions"
-          :disabled="locked"
-          :input-props="{ 'aria-label': '选择角色' }"
-          @update:value="value => void changeCharacter(value)"
-        />
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              quaternary
-              circle
-              size="small"
-              aria-label="导入角色"
-              title="导入角色"
-              :loading="importing"
-              :disabled="locked"
-              @click="importCharacter"
-            >
-              <template #icon>
-                <NIcon :component="FolderOpenOutline" />
-              </template>
-            </NButton>
-          </template>
-          从文件夹导入自定义角色
-        </NTooltip>
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              quaternary
-              size="small"
-              :disabled="locked"
-              :title="shortcutTooltip"
-              aria-label="打开聊天设置"
-              @click="openPreferences()"
-            >
-              <template #icon>
-                <NIcon :component="OptionsOutline" />
-              </template>
-              聊天设置
-            </NButton>
-          </template>
-          {{ shortcutTooltip }}
-        </NTooltip>
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              quaternary
-              circle
-              size="small"
-              aria-label="删除当前会话"
-              title="删除当前会话"
-              :disabled="locked || !!editing"
-              @click="clearOpen = true"
-            >
-              <template #icon>
-                <NIcon :component="TrashOutline" />
-              </template>
-            </NButton>
-          </template>
-          删除当前会话
-        </NTooltip>
-      </section>
 
       <NAlert
         v-if="snapshot.shortcutWarning"
@@ -765,52 +674,6 @@ onBeforeUnmount(() => {
         {{ error }}
       </NAlert>
 
-      <section
-        class="mode-bar"
-        aria-label="对话模式"
-      >
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              class="mode-button"
-              size="small"
-              round
-              :type="snapshot.preferences.webSearch ? 'primary' : 'default'"
-              :secondary="!snapshot.preferences.webSearch"
-              :disabled="modeLocked"
-              :aria-pressed="snapshot.preferences.webSearch ? 'true' : 'false'"
-              @click="void toggleMode('webSearch')"
-            >
-              <template #icon>
-                <NIcon :component="GlobeOutline" />
-              </template>
-              联网搜索
-            </NButton>
-          </template>
-          允许模型按需查询最新信息；是否搜索由模型判断。
-        </NTooltip>
-        <NTooltip>
-          <template #trigger>
-            <NButton
-              class="mode-button"
-              size="small"
-              round
-              :type="snapshot.preferences.deepThinking ? 'primary' : 'default'"
-              :secondary="!snapshot.preferences.deepThinking"
-              :disabled="modeLocked"
-              :aria-pressed="snapshot.preferences.deepThinking ? 'true' : 'false'"
-              @click="void toggleMode('deepThinking')"
-            >
-              <template #icon>
-                <NIcon :component="BulbOutline" />
-              </template>
-              深度思考
-            </NButton>
-          </template>
-          使用服务端思考模式；界面仅展示最终回答。
-        </NTooltip>
-      </section>
-
       <div v-if="editing && !busy" class="info-strip" role="status">
         <span>编辑历史问题 · 发送后另存为新会话{{ editing.hadFiles ? '。原附件需重新添加。' : '' }}</span>
         <NButton size="tiny" quaternary :disabled="locked" @click="cancelEdit">取消编辑</NButton>
@@ -829,7 +692,55 @@ onBeforeUnmount(() => {
         @send="sendMessage"
         @attach="pickAttachments"
         @remove="removeAttachment"
-      />
+      >
+        <template #modes>
+          <section
+            class="mode-bar"
+            aria-label="对话模式"
+          >
+            <NTooltip>
+              <template #trigger>
+                <NButton
+                  class="mode-button"
+                  size="small"
+                  round
+                  :type="snapshot.preferences.webSearch ? 'primary' : 'default'"
+                  :secondary="!snapshot.preferences.webSearch"
+                  :disabled="modeLocked"
+                  :aria-pressed="snapshot.preferences.webSearch ? 'true' : 'false'"
+                  @click="void toggleMode('webSearch')"
+                >
+                  <template #icon>
+                    <NIcon :component="GlobeOutline" />
+                  </template>
+                  联网搜索
+                </NButton>
+              </template>
+              允许模型按需查询最新信息；是否搜索由模型判断。
+            </NTooltip>
+            <NTooltip>
+              <template #trigger>
+                <NButton
+                  class="mode-button"
+                  size="small"
+                  round
+                  :type="snapshot.preferences.deepThinking ? 'primary' : 'default'"
+                  :secondary="!snapshot.preferences.deepThinking"
+                  :disabled="modeLocked"
+                  :aria-pressed="snapshot.preferences.deepThinking ? 'true' : 'false'"
+                  @click="void toggleMode('deepThinking')"
+                >
+                  <template #icon>
+                    <NIcon :component="BulbOutline" />
+                  </template>
+                  深度思考
+                </NButton>
+              </template>
+              使用服务端思考模式；界面仅展示最终回答。
+            </NTooltip>
+          </section>
+        </template>
+      </ComposerBox>
 
       <Transition name="drop">
         <div
@@ -847,26 +758,22 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
 
-      <NModal v-model:show="conversationOpen" preset="dialog" title="管理当前会话"
+      <NModal v-model:show="conversationOpen" preset="dialog" title="重命名会话"
         :show-icon="false" positive-text="保存" negative-text="取消"
         :loading="switching" :closable="!switching" :mask-closable="!switching"
         :close-on-esc="!switching" :negative-button-props="{ disabled: switching }"
         @positive-click="saveConversation">
         <NInput v-model:value="conversationTitle" :maxlength="60" :disabled="switching"
           placeholder="会话名称，留空使用首条问题" :input-props="{ 'aria-label': '会话名称' }" />
-        <div class="pin-setting">
-          置顶此会话
-          <NSwitch v-model:value="conversationPinned" :disabled="switching" size="small" aria-label="置顶此会话" />
-        </div>
         <NAlert v-if="conversationError" type="error">{{ conversationError }}</NAlert>
       </NModal>
-      <ApiSettingsModal v-model:show="settingsOpen" />
-      <PreferencesModal
-        v-model:show="preferencesOpen"
-        :preferences="snapshot.preferences"
-        :character-name="selected.manifest.displayName"
-        :initial-section="preferencesSection"
-        @saved="handlePreferencesSaved"
+      <SettingsPage
+        v-if="settingsOpen"
+        :snapshot="snapshot"
+        v-model:section="preferencesSection"
+        :notice="settingsNotice"
+        @close="closeSettings"
+        @refresh="scheduleRefresh"
       />
       <ClearHistoryModal
         v-model:show="clearOpen"
@@ -943,42 +850,19 @@ onBeforeUnmount(() => {
 .chat-header {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 14px 18px 12px;
+  gap: 6px;
+  padding: 11px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--header-bg);
 }
 
-.brand-lockup {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-}
-
-.brand-lockup h1 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: 19px;
-  font-weight: 750;
-  letter-spacing: -.03em;
-  line-height: 1.25;
-}
-
-.brand-lockup p {
-  margin: 1px 0 0;
-  color: var(--text-faint);
-  font-size: 10.5px;
-  line-height: 1.4;
-}
-
-.info-strip, .pin-setting {
+.info-strip {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
 }
-.pin-setting { justify-content: space-between; margin: 14px 0; }
+
 .info-strip {
   background: var(--surface-muted);
   color: var(--text-muted);
@@ -990,40 +874,10 @@ onBeforeUnmount(() => {
 .conversation-select {
   flex: 1;
   min-width: 75px;
-  max-width: 230px;
-  margin-left: auto;
+  max-width: 232px;
 }
-
-@media (max-width: 490px) {
-  .brand-lockup > div { display: none; }
-  .chat-header { gap: 6px; }
-}
-
-.chat-header > :last-child {
-  color: var(--text-muted);
-}
-
-.chat-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 14px 3px;
-}
-
-.character-select {
-  flex: 1;
-  min-width: 100px;
-  max-width: 220px;
-  margin-right: 2px;
-}
-
-.chat-toolbar :deep(.n-base-selection) {
-  --n-border-radius: 10px;
-}
-
-.chat-toolbar > :last-child {
-  color: var(--text-faint);
-}
+.new-chat { margin-left: auto; }
+.chat-header > :last-child { color: var(--text-muted); }
 
 .shortcut-alert,
 .chat-error {
@@ -1042,8 +896,7 @@ onBeforeUnmount(() => {
 .mode-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 16px 0;
+  gap: 5px;
 }
 
 .mode-bar :deep(.n-button) {
@@ -1087,19 +940,12 @@ onBeforeUnmount(() => {
     padding-left: 13px;
   }
 
-  .chat-toolbar {
-    padding-right: 11px;
-    padding-left: 11px;
-  }
+  .mode-bar { gap: 2px; }
+  .mode-bar :deep(.n-button) { padding-inline: 6px; }
+}
 
-  .mode-bar {
-    padding-right: 12px;
-    padding-left: 12px;
-  }
-
-  .chat-toolbar :deep(.n-button__content) {
-    gap: 4px;
-  }
+@media (max-width: 430px) {
+  .mode-bar :deep(.n-button__icon) { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

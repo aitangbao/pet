@@ -46,7 +46,8 @@ pub fn initialize(app: &tauri::AppHandle) -> Result<()> {
                 .register(value.as_str())
                 .map_err(|_| {
                     AppError::Validation(
-                        "聊天快捷键注册失败，可能被其他应用占用，请在聊天设置中更换。".into(),
+                        "聊天快捷键注册失败，可能被其他应用占用，请在「设置 → 通用」中更换。"
+                            .into(),
                     )
                 })?;
         }
