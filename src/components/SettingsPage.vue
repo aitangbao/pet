@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ArrowBackOutline, CloseOutline, FishOutline, HardwareChipOutline, OptionsOutline } from '@vicons/ionicons5';
-import { NAlert, NButton, NCheckbox, NIcon, NInput, NModal, NSelect, NSwitch, type InputInst } from 'naive-ui';
+import { ArrowBackOutline, ChevronDownOutline, CloseOutline, FishOutline, HardwareChipOutline, OptionsOutline } from '@vicons/ionicons5';
+import { NAlert, NAutoComplete, NButton, NCheckbox, NIcon, NInput, NModal, NSelect, NSwitch, type InputInst } from 'naive-ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { api, errorText } from '../api';
 import { displayShortcut, shortcutFromEvent } from '../chat-utils.mjs';
 import { checkUpdates, updates } from '../updates';
-import type { PreferenceSection, Settings, SettingsInput, Snapshot } from '../types';
+import type { AccountBalance, PreferenceSection, Settings, SettingsInput, Snapshot } from '../types';
 import AppVersion from './AppVersion.vue';
 import BrandMark from './BrandMark.vue';
 
@@ -46,6 +46,75 @@ const model = reactive<SettingsInput>({ baseUrl: '', model: '', advancedModel: '
 const originalModel = ref<Settings | null>(null);
 const modelError = ref('');
 const replaceKey = ref(false);
+const modelFields = [
+  { key: 'model', label: '聊天模型' },
+  { key: 'advancedModel', label: '联网 / 附件模型' },
+] as const;
+const available = ref<string[]>([]);
+const balance = ref<AccountBalance | null>(null);
+const loadingModels = ref(false);
+const loadingBalance = ref(false);
+const listError = ref('');
+const balanceError = ref('');
+const canQuery = computed(() => !busy.value && !model.clearKey && !!model.baseUrl.trim()
+  && (!!model.apiKey.trim() || originalModel.value?.keyConfigured));
+const official = computed(() => {
+  try {
+    return new URL(model.baseUrl).origin === 'https://api.deepseek.com';
+  } catch {
+    return false;
+  }
+});
+
+// 地址或密钥变更即失效，旧请求的结果和加载状态都不能覆盖新连接。
+let revision = 0;
+watch(() => [model.baseUrl, model.apiKey, model.clearKey], () => {
+  revision++;
+  available.value = [];
+  balance.value = null;
+  loadingModels.value = loadingBalance.value = false;
+  listError.value = balanceError.value = '';
+});
+
+/** 首次聚焦时获取一次，两个输入框共享列表，手动刷新不改动已选模型。 */
+async function loadModels(refresh = false) {
+  if (!canQuery.value || loadingModels.value || (!refresh && (available.value.length || listError.value))) return;
+  const current = revision;
+  loadingModels.value = true;
+  listError.value = '';
+  try {
+    const ids = await api.listModels(model.baseUrl.trim(), model.apiKey);
+    if (!disposed && current === revision) available.value = ids;
+  } catch (failure) {
+    if (!disposed && current === revision) listError.value = errorText(failure);
+  } finally {
+    if (!disposed && current === revision) loadingModels.value = false;
+  }
+}
+
+/** 仅点击查询时读取官方账户，不自动轮询、不持久化余额。 */
+async function loadBalance() {
+  if (!canQuery.value || !official.value || loadingBalance.value) return;
+  const current = revision;
+  loadingBalance.value = true;
+  balance.value = null;
+  balanceError.value = '';
+  try {
+    const data = await api.queryBalance(model.baseUrl.trim(), model.apiKey);
+    if (!disposed && current === revision) balance.value = data;
+  } catch (failure) {
+    if (!disposed && current === revision) balanceError.value = errorText(failure);
+  } finally {
+    if (!disposed && current === revision) loadingBalance.value = false;
+  }
+}
+
+// 展开时展示全部可用项，编辑后按关键词筛选，允许手动输入未列出的名称。
+const focusedValue = ref('');
+function modelOptions(value: string) {
+  const term = value === focusedValue.value ? '' : value.trim().toLowerCase();
+  return available.value.filter(id => id.toLowerCase().includes(term));
+}
 
 // 右键直接切换角色后同步选择，避免保存其他设置时把角色改回旧值。
 watch(() => props.snapshot.selectedId, id => { role.value = id; });
@@ -235,15 +304,42 @@ async function save() {
             <small v-else-if="!originalModel">正在读取模型配置…</small>
             <template v-else>
               <div class="row">
-                <span>DeepSeek API Key <small>{{ originalModel.keyConfigured ? '已配置，留空保留原密钥' : '尚未配置' }}</small></span>
+                <span>API Key <small>{{ originalModel.keyConfigured ? '已配置，留空保留原密钥' : '尚未配置' }}</small></span>
                 <NButton v-if="!replaceKey" size="small" :disabled="busy || model.clearKey" @click="replaceKey = true">更换密钥</NButton>
               </div>
               <NInput v-if="replaceKey" v-model:value="model.apiKey" type="password" autocomplete="off"
                 :disabled="busy || model.clearKey" show-password-on="click" placeholder="输入新的 API Key"
                 :input-props="{ 'aria-label': 'API Key', autocomplete: 'new-password' }" />
               <label>API 地址<NInput v-model:value="model.baseUrl" :disabled="busy" placeholder="https://api.deepseek.com" /></label>
-              <label>聊天模型<NInput v-model:value="model.model" :disabled="busy" :maxlength="128" /></label>
-              <label>联网 / 附件模型<NInput v-model:value="model.advancedModel" :disabled="busy" :maxlength="128" /></label>
+              <div class="query-actions">
+                <NButton size="small" secondary type="primary" :disabled="!canQuery"
+                  :loading="loadingModels" @click="loadModels(true)">
+                  {{ available.length ? '刷新模型列表' : '获取模型列表' }}
+                </NButton>
+                <NButton v-if="official" size="small" :loading="loadingBalance" :disabled="!canQuery"
+                  @click="loadBalance">{{ balance ? '刷新余额' : '查询余额' }}</NButton>
+                <small v-if="available.length">可选 {{ available.length }} 个模型</small>
+              </div>
+              <small v-if="listError" role="alert">{{ listError }}</small>
+              <small v-if="balanceError" role="alert">{{ balanceError }}</small>
+              <div v-if="balance" class="balance" role="status">
+                <strong>DeepSeek 余额</strong>
+                <span v-if="!balance.is_available"> · 账户当前不可用</span>
+                <div v-for="info in balance.balance_infos" :key="info.currency">
+                  <strong>{{ info.currency }} {{ info.total_balance }}</strong>
+                  <small>充值 {{ info.topped_up_balance }}　赠金 {{ info.granted_balance }}</small>
+                </div>
+                <small v-if="!balance.balance_infos.length">暂无余额明细</small>
+              </div>
+              <label v-for="field in modelFields" :key="field.key">{{ field.label }}
+                <NAutoComplete :value="model[field.key]" :disabled="busy" :options="modelOptions(model[field.key])"
+                  :get-show="() => true" :loading="loadingModels" blur-after-select
+                  :input-props="{ 'aria-label': field.label, maxlength: 128 }" placeholder="选择或输入模型名称"
+                  @focus="focusedValue = model[field.key]; loadModels()"
+                  @update:value="value => model[field.key] = value ?? ''">
+                  <template #suffix><NIcon :component="ChevronDownOutline" /></template>
+                </NAutoComplete>
+              </label>
               <NCheckbox v-if="originalModel.keyConfigured" v-model:checked="model.clearKey" :disabled="busy">保存时清除本机密钥</NCheckbox>
               <small>密钥只保存在本机。DEEPSEEK_* 环境变量优先。</small>
             </template>
@@ -297,6 +393,9 @@ h3 { font-weight: 500; font-size: 12px; color: var(--text-muted); margin: 22px 0
 h3:first-child { margin-top: 0; }
 .scroll { overflow-y: auto; min-height: 0; flex: 1; padding: 2px; }
 .group { border-radius: 12px; border: 1px solid var(--border); padding: 0 14px; }
+.query-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.balance { margin-top: 10px; padding: 10px 14px; background: var(--brand-soft); border-radius: 10px; overflow-wrap: anywhere; }
+.balance div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
 .row { padding: 12px 0; min-height: 55px; flex-wrap: wrap; }
 .row + .row { border-top: 1px solid var(--border); }
 .shortcut { width: min(162px,100%); }

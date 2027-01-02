@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
+  AccountBalance,
   AttachmentInfo,
   ChatOptions,
   Preferences,
@@ -12,7 +13,7 @@ import type {
 
 /**
  * 所有 Tauri 命令的唯一前端入口。
- * 命令名和参数使用后端协议；密钥只经 saveSettings 单向提交，不在类型之外读取。
+ * 密钥仅用于保存或主动查询，已有密钥始终留在 Rust 端。
  */
 export const api = {
   getAppVersion: () => getVersion(),
@@ -51,6 +52,10 @@ export const api = {
   pasteImage: (bytes: ArrayBuffer) => invoke<void>('paste_image', bytes),
   previewImage: (id: string) => invoke<string>('preview_image', { id }),
   getSettings: () => invoke<Settings>('get_settings'),
+  listModels: (baseUrl: string, apiKey: string) =>
+    invoke<string[]>('list_models', { baseUrl, apiKey }),
+  queryBalance: (baseUrl: string, apiKey: string) =>
+    invoke<AccountBalance>('query_balance', { baseUrl, apiKey }),
   saveSettings: (input: SettingsInput) => invoke<void>('save_settings', { input }),
   openChatAction: (action: 'general' | 'role' | 'new') =>
     invoke<void>('open_chat_action', { action }),

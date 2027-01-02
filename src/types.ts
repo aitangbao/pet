@@ -54,6 +54,17 @@ export interface Settings {
   keyConfigured: boolean;
 }
 
+/** 按币种保留服务端金额精度，不参与前端浮点运算。 */
+export interface AccountBalance {
+  is_available: boolean;
+  balance_infos: Array<{
+    currency: string;
+    total_balance: string;
+    granted_balance: string;
+    topped_up_balance: string;
+  }>;
+}
+
 export interface SettingsInput {
   baseUrl: string;
   model: string;

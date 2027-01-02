@@ -3,6 +3,7 @@
 mod attachments;
 mod characters;
 mod commands;
+mod connection;
 mod deepseek;
 mod docking;
 mod error;
@@ -164,6 +165,8 @@ fn main() {
             commands::switch_conversation,
             commands::stop_generation,
             commands::get_settings,
+            connection::list_models,
+            connection::query_balance,
             commands::save_settings,
             commands::quit_app,
             commands::open_chat_action,
