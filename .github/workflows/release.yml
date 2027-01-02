@@ -103,7 +103,9 @@ jobs:
           releaseName: pet v__VERSION__
           releaseBody: ${{ needs.prepare.outputs.notes }}
           releaseDraft: true
-          uploadUpdaterJson: true
+          # 并行任务只上传各自的包和签名，清单由发布任务统一写入。
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: true
           args: --config src-tauri/tauri.release.conf.json --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
 
       - name: Verify macOS bundle signature
@@ -125,20 +127,52 @@ jobs:
           script: |
             const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
             const release = releases.find(item => item.tag_name === process.env.RELEASE_TAG);
-            if (!release) throw new Error('找不到本版本的 Release 草稿。');
-            // 缺少任一平台的签名清单时保留草稿，防止客户端拿到不完整的更新。
-            const manifest = release.assets.find(asset => asset.name === 'latest.json');
-            if (!manifest) throw new Error('缺少 latest.json，请检查更新签名配置。');
-            const response = await github.rest.repos.getReleaseAsset({
-              ...context.repo, asset_id: manifest.id, headers: { accept: 'application/octet-stream' }
-            });
-            const data = JSON.parse(Buffer.from(response.data).toString('utf8'));
-            if (data.version.replace(/^v/, '') !== process.env.RELEASE_TAG.slice(1)) throw new Error('更新版本不一致');
-            for (const key of ['darwin-aarch64', 'darwin-x86_64', 'windows-x86_64']) {
-              const item = data.platforms[key];
-              if (!item?.signature || !release.assets.some(asset => asset.browser_download_url === item.url)) {
-                throw new Error('缺少有效的更新包：' + key);
+            if (!release?.draft) throw new Error('找不到本版本的 Release 草稿。');
+            const tag = release.tag_name;
+            const version = tag.slice(1);
+            const prefix = 'pet_' + version + '_';
+            const platforms = {};
+            const asset = name => {
+              const file = release.assets.find(item => item.name === name);
+              if (file?.state !== 'uploaded' || !file.size) throw new Error('缺少完整的发布文件：' + name);
+              return file;
+            };
+            const readAsset = async id => {
+              const response = await github.rest.repos.getReleaseAsset({
+                ...context.repo, asset_id: id, headers: { accept: 'application/octet-stream' }
+              });
+              return Buffer.from(response.data);
+            };
+            // 草稿链接含 untagged 临时路径，API 地址也不符合客户端白名单。
+            // 使用实际文件名和已校验的标签构造公开链接，兼容按架构和安装格式查找的客户端。
+            const packages = [
+              ['aarch64.app.tar.gz', 'darwin-aarch64', 'darwin-aarch64-app'],
+              ['x64.app.tar.gz', 'darwin-x86_64', 'darwin-x86_64-app'],
+              ['x64_en-US.msi', 'windows-x86_64', 'windows-x86_64-msi'],
+              ['x64-setup.exe', 'windows-x86_64-nsis']
+            ];
+            asset(prefix + 'aarch64.dmg');
+            asset(prefix + 'x64.dmg');
+            for (const [suffix, ...keys] of packages) {
+              const { name } = asset(prefix + suffix);
+              const signature = (await readAsset(asset(name + '.sig').id)).toString('utf8').trim();
+              const comment = Buffer.from(signature, 'base64').toString('utf8').split(/\r?\n/)[2];
+              if (!comment?.startsWith('trusted comment: ') || !comment.split('\t').includes('version:' + version)) {
+                throw new Error('签名缺失或版本不匹配：' + name);
               }
+              const url = `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tag}/${name}`;
+              for (const key of keys) platforms[key] = { signature, url };
             }
+            // 仅在所有文件齐备后替换草稿清单。回读不一致时不公开版本。
+            const data = Buffer.from(JSON.stringify({
+              version, notes: release.body, pub_date: release.created_at, platforms
+            }, null, 2));
+            const name = 'latest.json';
+            const previous = release.assets.find(item => item.name === name);
+            if (previous) await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: previous.id });
+            const uploaded = await github.rest.repos.uploadReleaseAsset({
+              ...context.repo, release_id: release.id, name, data, headers: { 'content-type': 'application/octet-stream' }
+            });
+            if (!(await readAsset(uploaded.data.id)).equals(data)) throw new Error('更新清单回读失败。');
             await github.rest.repos.updateRelease({ ...context.repo, release_id: release.id, draft: false, make_latest: 'true' });
             await core.summary.addHeading('pet 发布完成').addLink(process.env.RELEASE_TAG, release.html_url).write();
