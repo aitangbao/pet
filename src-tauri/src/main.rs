@@ -22,6 +22,7 @@ use tauri::{
 /// 启动桌宠及独立聊天窗口；系统托盘负责隐藏聊天后的恢复和应用退出。
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(startup::StartupState::default())
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -150,6 +151,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             updates::check_for_updates,
+            updates::install_update,
             commands::save_conversation,
             startup::get_startup_status,
             startup::set_startup_enabled,

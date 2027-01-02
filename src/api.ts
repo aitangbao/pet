@@ -17,6 +17,12 @@ import type {
 export const api = {
   getAppVersion: () => getVersion(),
   checkForUpdates: () => invoke<string | null>('check_for_updates'),
+  /** 更新通道仅接收已下载字节数和总长度，不向前端传递安装包。 */
+  installUpdate(version: string, progress: (bytes: [number, number | null]) => void) {
+    const channel = new Channel<[number, number | null]>();
+    channel.onmessage = progress;
+    return invoke<void>('install_update', { version, progress: channel });
+  },
   bootstrap: () => invoke<Snapshot>('bootstrap'),
   getStartupStatus: () => invoke<StartupStatus>('get_startup_status'),
   setStartupEnabled: (enabled: boolean) => invoke<StartupStatus>('set_startup_enabled', { enabled }),

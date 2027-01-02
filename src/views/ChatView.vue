@@ -39,7 +39,8 @@ import ClearHistoryModal from '../components/ClearHistoryModal.vue';
 import ComposerBox from '../components/ComposerBox.vue';
 import MessageList from '../components/MessageList.vue';
 import SettingsPage from '../components/SettingsPage.vue';
-import { openRelease, updates, useAutoUpdates } from '../updates';
+import UpdateDialog from '../components/UpdateDialog.vue';
+import { updates, useAutoUpdates } from '../updates';
 import type {
   AttachmentInfo,
   Character,
@@ -534,7 +535,7 @@ function handleCleared() {
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  if (updates.prompt || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
   if (actionMenu.value) {
     event.preventDefault();
     actionMenu.value = false;
@@ -650,7 +651,7 @@ onBeforeUnmount(() => {
       <div v-if="snapshot.preferences.autoCheckUpdates && updates.version && updates.dismissed !== updates.version"
         class="info-strip" role="status">
         <span>发现新版 pet v{{ updates.version }}</span>
-        <NButton size="tiny" type="primary" secondary @click="openRelease().catch(report)">查看更新</NButton>
+        <NButton size="tiny" type="primary" secondary @click="updates.prompt = updates.version">查看更新</NButton>
         <NButton size="tiny" quaternary @click="updates.dismissed = updates.version">稍后</NButton>
       </div>
       <MessageList
@@ -775,6 +776,7 @@ onBeforeUnmount(() => {
         @close="closeSettings"
         @refresh="scheduleRefresh"
       />
+      <UpdateDialog v-if="updates.prompt" :busy="locked" />
       <ClearHistoryModal
         v-model:show="clearOpen"
         :current="snapshot.conversationId"

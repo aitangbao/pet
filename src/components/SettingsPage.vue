@@ -4,7 +4,7 @@ import { NAlert, NButton, NCheckbox, NIcon, NInput, NModal, NSelect, NSwitch, ty
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { api, errorText } from '../api';
 import { displayShortcut, shortcutFromEvent } from '../chat-utils.mjs';
-import { checkUpdates, openRelease, updates } from '../updates';
+import { checkUpdates, updates } from '../updates';
 import type { PreferenceSection, Settings, SettingsInput, Snapshot } from '../types';
 import AppVersion from './AppVersion.vue';
 import BrandMark from './BrandMark.vue';
@@ -115,10 +115,6 @@ async function importRole() {
   }
 }
 
-function viewUpdate() {
-  void openRelease().catch(failure => { error.value = errorText(failure); });
-}
-
 /** 只提交发生变化的栏目。每项沿用后端独立保存边界，部分失败时明确已生效的内容。 */
 async function save() {
   if (busy.value) return;
@@ -221,15 +217,15 @@ async function save() {
             <h3>软件更新</h3>
             <div class="group">
               <div class="row">
-                <div>自动检查更新<small>启动时及每 24 小时检查，仅提醒</small></div>
+                <div>自动检查更新<small>启动时及每 24 小时检查，确认后下载</small></div>
                 <NSwitch v-model:value="autoCheck" aria-label="自动检查更新" :disabled="busy" />
               </div>
               <div class="row">
                 <span>当前版本 <AppVersion /></span>
-                <NButton size="small" :loading="updates.checking" @click="checkUpdates()">检查更新</NButton>
+                <NButton size="small" :loading="updates.checking" :disabled="busy" @click="checkUpdates(true)">检查更新</NButton>
               </div>
               <div v-if="updates.version || updates.status" class="row" role="status">
-                <NButton v-if="updates.version" text type="primary" @click="viewUpdate">查看 v{{ updates.version }}</NButton>
+                <NButton v-if="updates.version" text type="primary" @click="updates.prompt = updates.version">更新至 v{{ updates.version }}</NButton>
                 <small>{{ updates.status }}</small>
               </div>
             </div>

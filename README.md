@@ -12,7 +12,7 @@ Rust · Tauri 2 · Vue 3 · TypeScript · Naive UI
 
 pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时在家附近散步，双击就能打开聊天；它通过 DeepSeek 以自己的性格回答问题，也会用表情回应你。
 
-支持 macOS、Windows 和 Linux 的构建。当前主要在 macOS 开发与验证，其他平台仍需实机测试。
+支持 macOS 和 Windows 的构建。当前主要在 macOS 开发与验证，其他平台仍需实机测试。
 
 ## 应用截图
 
@@ -44,14 +44,14 @@ pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时�
 - **本地保存**：聊天历史和 API 配置保存在本机，配置保存后下次发送即生效。
 - **明暗主题**：聊天窗口跟随系统外观自动切换明暗主题。
 - **开机自动启动**：首次正式运行默认开启，登录系统后启动桌宠；可在「设置 → 通用」中关闭，之后保留你的选择。
-- **版本信息**：「设置 → 通用」中显示当前安装包版本。默认在启动时及运行期间每 24 小时向 GitHub 查询最新正式版，失败后 1 小时再试。可在「通用」中关闭自动检查或立即检查。发现新版时点击提醒前往发布页，自行选择安装包。
+- **版本信息**：「设置 → 通用」中显示当前安装包版本。默认在启动时及运行期间每 24 小时向 GitHub 查询最新正式版，失败后 1 小时再试。可在「通用」中关闭自动检查或立即检查。发现新版后可选「稍后」或「下载并更新」。确认后显示下载进度，签名校验通过再安装。请先保存草稿和设置。
 - **系统托盘**：重新打开聊天、显示桌宠和退出应用。
 
 回答通过安全的 Markdown 语法节点渲染，不执行原始 HTML，不自动加载远程图片；点击网页链接会在系统默认浏览器打开。透明窗口的留白区域仍会接收鼠标事件。当前不提供语音或笔记检索功能。
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/aitangbao/pet/releases/latest) 下载对应系统的安装包。macOS 分为 Apple Silicon 与 Intel 两种版本，Windows 提供 x64 安装程序，Linux 提供 AppImage 和 Debian 安装包。
+前往 [GitHub Releases](https://github.com/aitangbao/pet/releases/latest) 下载对应系统的安装包。macOS 分为 Apple Silicon 与 Intel 两种版本，Windows 提供 x64 安装程序。
 
 发布包由 [GitHub Actions](https://github.com/aitangbao/pet/actions/workflows/release.yml) 自动构建；本项目尚未配置 macOS 公证和 Windows 代码签名。
 
@@ -61,7 +61,6 @@ pet 是一款轻量桌面宠物。小蓝鲸住在透明悬浮窗口里，平时�
 
 - macOS：Xcode Command Line Tools。
 - Windows：MSVC C++ Build Tools 和 WebView2。
-- Linux：WebKitGTK 4.1 及相关系统库；托盘行为取决于桌面环境。
 
 在项目根目录运行：
 
@@ -107,7 +106,6 @@ npm run tauri dev
 | --- | --- |
 | macOS | `~/Library/Application Support/com.pet.rust/config.json` |
 | Windows | `%APPDATA%\com.pet.rust\config.json` |
-| Linux | `$XDG_DATA_HOME/com.pet.rust/config.json`，默认 `~/.local/share/com.pet.rust/config.json` |
 
 ```json
 {
@@ -149,7 +147,7 @@ npm run tauri dev
 
 从聊天窗口右上角的齿轮、桌宠右键菜单或系统托盘打开同一个设置页。快捷键和更新检查在「通用」，角色和自定义提示词在「角色与提示词」。
 
-打开或隐藏聊天的快捷键预设为 `Alt+B`、`Ctrl+Shift+Space`、`CommandOrControl+Shift+J`，也可以选择关闭或录入自定义组合。自定义组合需包含 Ctrl、Command 或 Alt/Option，注册冲突会提示更换；Linux 可用性取决于桌面环境。
+打开或隐藏聊天的快捷键预设为 `Alt+B`、`Ctrl+Shift+Space`、`CommandOrControl+Shift+J`，也可以选择关闭或录入自定义组合。自定义组合需包含 Ctrl、Command 或 Alt/Option，注册冲突会提示更换。
 
 提示词留空时使用当前角色默认性格；填写自定义内容后，对全部角色生效。点击“恢复角色默认”并保存即可还原。提示词、快捷键和对话开关保存在配置文件同目录的 `preferences.json`。
 
@@ -213,11 +211,13 @@ npm run tauri build
 
 `npm run build` 会先执行 Vue / TypeScript 类型检查，再打包前端资源。
 
-安装包位于 `src-tauri/target/release/bundle/`，需要在相应操作系统构建。项目未配置发布证书和 macOS 公证。版本检查只读取公开发布页的响应头，不上传聊天内容或 API Key，不自动下载安装。
+安装包位于 `src-tauri/target/release/bundle/`，需要在相应操作系统构建。项目未配置发布证书和 macOS 公证。版本检查只读取公开发布页的响应头，不上传聊天内容或 API Key。确认更新后从 GitHub 获取签名清单和当前平台的安装包。
 
 macOS 本地开发可使用 `npm run install:mac`：检查、测试和打包成功后更新 `/Applications/pet.app`，旧应用备份到 `.installed-backups/`。更新不会删除用户配置和聊天记录。
 
 ## 自动发布
+
+发布前需在 GitHub Actions Secrets 配置与应用内公钥配对的 `TAURI_SIGNING_PRIVATE_KEY`。如私钥已加密，另配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私钥须离线备份，不可提交到仓库。更新包签名与 Apple Developer ID 签名、公证相互独立。
 
 普通提交并推送 `main` 只更新源码，不触发打包发布。需要发布版本时，再创建并推送版本标签。
 
@@ -229,7 +229,7 @@ git push origin main
 git push origin v0.2.1
 ```
 
-流水线会检查版本、执行测试与 Clippy，然后分别构建 macOS Apple Silicon、macOS Intel、Windows x64 和 Linux x64 安装包。全部平台成功后才公开 Release；构建失败时保留草稿以便排查。Actions 页面也可以手动指定已有标签重新执行。
+流水线会检查版本、执行测试与 Clippy，然后分别构建 macOS Apple Silicon、macOS Intel 和 Windows x64 安装包。全部平台成功后才公开 Release；构建失败时保留草稿以便排查。Actions 页面也可以手动指定已有标签重新执行。
 
 无需配置个人 GitHub Token，使用当前仓库内置的 `GITHUB_TOKEN`。API 密钥和本地聊天记录不参与构建。
 
