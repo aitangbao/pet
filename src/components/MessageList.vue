@@ -286,7 +286,7 @@ defineExpose({ scrollToBottom });
 .welcome-art {
   margin-bottom: 18px;
   animation: welcome-float 6s ease-in-out infinite;
-  filter: drop-shadow(0 14px 24px rgb(46 144 181 / 16%));
+  filter: drop-shadow(0 14px 24px rgb(60 130 246 / 16%));
 }
 
 .eyebrow {

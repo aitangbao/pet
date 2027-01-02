@@ -41,8 +41,8 @@
       {
         "label": "edge",
         "title": "pet",
-        "width": 14,
-        "height": 40,
+        "width": 20,
+        "height": 56,
         "url": "index.html?view=edge",
         "transparent": true,
         "decorations": false,

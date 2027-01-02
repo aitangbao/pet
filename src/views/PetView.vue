@@ -590,8 +590,8 @@ onBeforeUnmount(() => {
   cursor: pointer;
   border: 1px solid rgb(255 255 255 / 75%);
   border-radius: 18px;
-  background: #207b9e;
-  box-shadow: 0 3px 9px rgb(10 69 95 / 20%);
+  background: #306ee0;
+  box-shadow: 0 3px 9px rgb(29 78 175 / 20%);
 }
 
 .reply-notice::after {
@@ -606,7 +606,7 @@ onBeforeUnmount(() => {
 }
 
 .reply-notice.compact { padding: 5px; }
-.reply-notice:hover { background: #146583; }
+.reply-notice:hover { background: #245bc1; }
 
 .dock-hint {
   position: absolute;
@@ -614,7 +614,7 @@ onBeforeUnmount(() => {
   padding: 4px 9px;
   border: 1px solid rgb(255 255 255 / 65%);
   border-radius: 12px;
-  background: #237da0;
+  background: #3c82f6;
   color: white;
   font-size: 12px;
   line-height: 16px;

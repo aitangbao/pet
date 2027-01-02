@@ -48,7 +48,7 @@ async function perform(action: () => Promise<unknown>) {
       <span v-if="replyReady" class="unread" aria-hidden="true" />
       <NIcon
         :component="ChatbubbleEllipsesOutline"
-        :size="11"
+        :size="15"
       />
       <span
         v-if="error"
@@ -61,22 +61,23 @@ async function perform(action: () => Promise<unknown>) {
 
 <style scoped>
 .edge-view {
-  width: 100%;
-  height: 100%;
+  width: 100vw;
+  height: 100vh;
 }
 
 .edge-tab {
   position: relative;
   display: grid;
-  width: 14px;
-  height: 40px;
+  /* 点击区域跟随贴边窗口，避免缩放后出现空白或裁切。 */
+  width: 100%;
+  height: 100%;
   padding: 0;
   place-items: center;
   border: 0;
-  border-radius: 7px;
-  background: linear-gradient(#58b6d5, #2c86b2);
+  border-radius: 10px;
+  background: linear-gradient(#5796ff, #3174ec);
   box-shadow:
-    0 3px 10px rgb(25 104 139 / 24%),
+    0 3px 10px rgb(37 99 214 / 24%),
     inset 0 1px 0 rgb(255 255 255 / 25%);
   color: #fff;
   cursor: pointer;
@@ -84,7 +85,7 @@ async function perform(action: () => Promise<unknown>) {
 }
 
 .edge-tab:hover {
-  background: linear-gradient(#4aaccc, #247ca6);
+  background: linear-gradient(#3c82f6, #2563d6);
 }
 
 .edge-tab:focus-visible {
@@ -94,9 +95,9 @@ async function perform(action: () => Promise<unknown>) {
 
 .unread {
   position: absolute;
-  top: 4px;
-  width: 7px;
-  height: 7px;
+  top: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #ffb14a;
   border: 1px solid white;

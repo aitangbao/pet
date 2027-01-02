@@ -157,8 +157,9 @@ pub fn placement(
     } else {
         (right - width).max(left)
     };
-    let tab_width = (14.0 * scale) as i32;
-    let tab_height = (40.0 * scale) as i32;
+    // 与 tauri.conf.json 中 edge 窗口的逻辑尺寸一致，按目标显示器的缩放比例取整。
+    let tab_width = (20.0 * scale).round() as i32;
+    let tab_height = (56.0 * scale).round() as i32;
     let tab_x = if left_side { left } else { right - tab_width };
     // 只限制标签在工作区内；垂直中心取角色可见区域，不用透明窗口的中心。
     let tab_y = (y + body.2.clamp(0, height) - tab_height / 2)
@@ -343,7 +344,7 @@ mod tests {
         assert!(placement(100, 100, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240, 130)).is_none());
         assert_eq!(
             placement(1690, 900, 240, 260, (0, 0, 1920, 1080), 1.0, (0, 240, 130)),
-            Some((1680, 1906, 1010))
+            Some((1680, 1900, 1002))
         );
         assert_eq!(
             placement(
@@ -355,7 +356,7 @@ mod tests {
                 2.0,
                 (0, 480, 260)
             ),
-            Some((-1920, -1920, 120))
+            Some((-1920, -1920, 104))
         );
     }
 
@@ -365,7 +366,7 @@ mod tests {
         for x in [-70, 1760] {
             let (_, _, tab_y) =
                 placement(x, 320, 240, 260, (0, 0, 1920, 1080), 1.0, (87, 153, 190)).unwrap();
-            assert_eq!(tab_y + 20, 320 + 190);
+            assert_eq!(tab_y + 28, 320 + 190);
         }
         // 高 DPI 副屏有负坐标，中心仍按同一套物理坐标对齐。
         let (_, _, tab_y) = placement(
@@ -378,13 +379,13 @@ mod tests {
             (174, 306, 380),
         )
         .unwrap();
-        assert_eq!(tab_y + 40, 400 + 380);
+        assert_eq!(tab_y + 56, 400 + 380);
     }
 
     #[test]
     fn edge_tab_only_clamps_when_it_would_leave_the_work_area() {
         let area = (0, 25, 1920, 1055);
-        for (y, expected) in [(-200, 25), (1000, 1040)] {
+        for (y, expected) in [(-200, 25), (1000, 1024)] {
             let (_, _, tab_y) = placement(1760, y, 240, 260, area, 1.0, (87, 153, 190)).unwrap();
             assert_eq!(tab_y, expected);
         }

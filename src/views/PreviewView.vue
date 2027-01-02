@@ -128,8 +128,8 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
   overflow: hidden auto;
   place-items: center;
   background:
-    radial-gradient(circle at 15% 5%, rgb(83 185 218 / 18%), transparent 30rem),
-    radial-gradient(circle at 95% 90%, rgb(44 139 175 / 13%), transparent 26rem),
+    radial-gradient(circle at 15% 5%, rgb(97 162 255 / 18%), transparent 30rem),
+    radial-gradient(circle at 95% 90%, rgb(60 130 246 / 13%), transparent 26rem),
     var(--page-bg);
 }
 
@@ -140,7 +140,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
   width: 480px;
   height: 480px;
   border-radius: 50%;
-  background: rgb(68 169 205 / 10%);
+  background: rgb(60 130 246 / 10%);
   filter: blur(70px);
   pointer-events: none;
   transform: translateX(-50%);
@@ -153,7 +153,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
   border: 1px solid var(--border);
   border-radius: 28px;
   background: var(--surface);
-  box-shadow: 0 28px 80px rgb(34 82 103 / 12%);
+  box-shadow: 0 28px 80px rgb(32 65 120 / 12%);
 }
 
 .preview-hero {
@@ -164,7 +164,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer));
 .preview-mark {
   margin-bottom: 17px;
   animation: preview-float 6s ease-in-out infinite;
-  filter: drop-shadow(0 15px 24px rgb(46 144 181 / 18%));
+  filter: drop-shadow(0 15px 24px rgb(60 130 246 / 18%));
 }
 
 .eyebrow {
