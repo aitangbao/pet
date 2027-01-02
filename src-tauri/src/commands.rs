@@ -58,6 +58,11 @@ fn focus_chat_window(app: &tauri::AppHandle) -> Result<()> {
         window.unminimize().map_err(|_| AppError::State)?;
     }
     window.show().map_err(|_| AppError::State)?;
+    // macOS 按应用而非单个窗口控制切换器。聊天显示后先恢复 Dock 和 ⌘Tab 入口，
+    // 再激活窗口；失焦或最小化时不回退为辅助应用，否则用户无法切回来。
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Regular)
+        .map_err(|_| AppError::State)?;
     window.set_focus().map_err(|_| AppError::State)?;
     Ok(())
 }
@@ -67,6 +72,10 @@ fn focus_chat_window(app: &tauri::AppHandle) -> Result<()> {
 pub fn hide_chat(app: tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     window.hide().map_err(|_| AppError::State)?;
+    // 仅在聊天确实隐藏后移除切换入口，保留托盘、桌宠和贴边标签。
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory)
+        .map_err(|_| AppError::State)?;
     crate::docking::resume_after_chat(app)
 }
 
@@ -360,12 +369,11 @@ pub fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-/// 全局快捷键切换聊天显隐；展开已收纳宠物，隐藏聊天时再归还贴边状态。
+/// 全局快捷键只切换聊天，隐藏时与 Esc 和关闭按钮共用同一套归位逻辑。
 pub fn toggle_chat(app: tauri::AppHandle) -> Result<()> {
     let window = app.get_webview_window("chat").ok_or(AppError::State)?;
     if window.is_visible().map_err(|_| AppError::State)? {
-        window.hide().map_err(|_| AppError::State)?;
-        crate::docking::resume_after_chat(app)
+        hide_chat(app)
     } else {
         // 快捷键只切换聊天；已收纳的桌宠与边缘标签始终保持原状态。
         show_chat_window(&app)

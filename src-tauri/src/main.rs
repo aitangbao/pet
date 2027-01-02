@@ -77,7 +77,7 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
-            // macOS 以配件应用运行，避免桌宠占据 Dock；其他平台不调用专属 API。
+            // 启动时只有桌宠，等用户打开聊天窗口后再加入 macOS 应用切换器。
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             // 只在创建应用时约束初始尺寸；后续显示聊天不覆盖用户手动调整的大小。
@@ -144,8 +144,9 @@ fn main() {
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
-                    let _ = docking::resume_after_chat(window.app_handle().clone());
+                    if let Err(error) = commands::hide_chat(window.app_handle().clone()) {
+                        eprintln!("关闭聊天窗口时未能完成隐藏或贴边归位：{error}");
+                    }
                 }
             }
         })
