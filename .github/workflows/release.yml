@@ -10,6 +10,10 @@ on:
         description: '要构建的已有版本标签，例如 v0.2.1'
         required: true
         type: string
+      reuse_assets:
+        description: '复用已上传的安装包，重新校验清单并确认最新版'
+        type: boolean
+        default: false
 
 # 仅发布任务需要写权限；不对外部 PR 开放发布凭证。
 permissions:
@@ -47,6 +51,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs: prepare
+    if: ${{ !inputs.reuse_assets }}
     permissions:
       contents: write
     strategy:
@@ -115,6 +120,8 @@ jobs:
   publish:
     name: Publish completed release
     needs: [prepare, build]
+    # 手动复用时仅允许跳过构建，不跳过版本检查或忽略失败。
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || (inputs.reuse_assets && needs.build.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -123,11 +130,18 @@ jobs:
         uses: actions/github-script@v9
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          REUSE_ASSETS: ${{ inputs.reuse_assets }}
         with:
           script: |
             const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
             const release = releases.find(item => item.tag_name === process.env.RELEASE_TAG);
-            if (!release?.draft) throw new Error('找不到本版本的 Release 草稿。');
+            if (!release || release.prerelease) throw new Error('找不到本版本的正式发布记录。');
+            if (!release.draft) {
+              const latest = await github.rest.repos.getLatestRelease(context.repo);
+              if (process.env.REUSE_ASSETS !== 'true' || latest.data.id !== release.id) {
+                throw new Error('仅可手动重新校验当前最新版。');
+              }
+            }
             const tag = release.tag_name;
             const version = tag.slice(1);
             const prefix = 'pet_' + version + '_';
@@ -169,10 +183,20 @@ jobs:
             }, null, 2));
             const name = 'latest.json';
             const previous = release.assets.find(item => item.name === name);
-            if (previous) await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: previous.id });
-            const uploaded = await github.rest.repos.uploadReleaseAsset({
-              ...context.repo, release_id: release.id, name, data, headers: { 'content-type': 'application/octet-stream' }
-            });
-            if (!(await readAsset(uploaded.data.id)).equals(data)) throw new Error('更新清单回读失败。');
+            if (release.draft) {
+              if (previous) await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: previous.id });
+              const uploaded = await github.rest.repos.uploadReleaseAsset({
+                ...context.repo, release_id: release.id, name, data, headers: { 'content-type': 'application/octet-stream' }
+              });
+              if (!(await readAsset(uploaded.data.id)).equals(data)) throw new Error('更新清单回读失败。');
+            } else {
+              // 已公开的清单原地核对，保留文件 ID、下载计数和链接，发现差异时停止。
+              const { isDeepStrictEqual } = require('node:util');
+              const response = await github.rest.repos.getReleaseAsset({
+                ...context.repo, asset_id: asset(name).id, headers: { accept: 'application/octet-stream' }
+              });
+              const current = response.data?.platforms ? response.data : JSON.parse(Buffer.from(response.data).toString('utf8'));
+              if (!isDeepStrictEqual(current, JSON.parse(data.toString('utf8')))) throw new Error('公开清单与签名包不一致。');
+            }
             await github.rest.repos.updateRelease({ ...context.repo, release_id: release.id, draft: false, make_latest: 'true' });
             await core.summary.addHeading('pet 发布完成').addLink(process.env.RELEASE_TAG, release.html_url).write();
