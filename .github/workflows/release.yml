@@ -67,6 +67,7 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
